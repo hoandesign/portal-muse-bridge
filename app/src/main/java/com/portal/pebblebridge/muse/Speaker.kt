@@ -69,6 +69,7 @@ object Speaker {
   }
 
   fun speak(text: String) {
+    if (com.portal.pebblebridge.call.LiveCallManager.isCallActive()) return
     val engine = tts ?: return
     if (_status.value != Status.READY) return
     val clean = forSpeech(text)

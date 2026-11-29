@@ -51,8 +51,8 @@ class LiveVoiceCall(
     const val MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 4
     const val SETTLE_MS = 200L
     private const val READY_TIMEOUT_MS = 35_000L
-    private const val IDLE_TIMEOUT_MS = 90_000L
-    private const val OVERALL_TIMEOUT_MS = 10 * 60_000L
+    private const val IDLE_TIMEOUT_MS = 30 * 60_000L
+    private const val OVERALL_TIMEOUT_MS = 60 * 60_000L
 
     internal fun isoUtc(epochMs: Long): String {
       val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
@@ -304,9 +304,15 @@ class LiveVoiceCall(
           if (item?.optString("type") == "session_control" &&
             item.optString("name", "").trim().equals("stop", ignoreCase = true)
           ) {
-            Log.i(TAG, "Muse requested session_control stop")
+            Log.i(TAG, "Muse requested session_control stop; draining goodbye audio")
             if (stopped.compareAndSet(false, true)) {
-              callScope?.launch(Dispatchers.IO) { cleanup("remote_stop") }
+              callScope?.launch(Dispatchers.IO) {
+                val deadline = System.currentTimeMillis() + 4_000L
+                while (System.currentTimeMillis() < minOf(playbackEndMs + 300L, deadline)) {
+                  delay(100L)
+                }
+                cleanup("remote_stop")
+              }
             }
           } else if (item?.optString("role") == "user") {
             val itemId = item.optString("id").takeIf { it.isNotBlank() } ?: "user-${System.currentTimeMillis()}"

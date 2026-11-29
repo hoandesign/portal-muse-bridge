@@ -152,6 +152,7 @@ object LiveCallManager {
         },
       )
       activeVoice = call
+      com.portal.pebblebridge.muse.Speaker.stop()
       _state.value = LiveCallUiState(
         mode = LiveCallMode.VOICE,
         phase = LiveCallPhase.CONNECTING,
@@ -216,6 +217,7 @@ object LiveCallManager {
           val wasActive = synchronized(lock) {
             if (activeVideo != null) {
               activeVideo = null
+              MuseLinkClient.chatEventListener = null
               true
             } else {
               false
@@ -232,6 +234,8 @@ object LiveCallManager {
       )
       activeVideo = call
       val surface = pendingSurface
+      com.portal.pebblebridge.muse.Speaker.stop()
+      MuseLinkClient.chatEventListener = { e -> handleChatEventForVideo(e) }
       _state.value = LiveCallUiState(
         mode = LiveCallMode.VIDEO,
         phase = LiveCallPhase.CONNECTING,
@@ -242,7 +246,10 @@ object LiveCallManager {
         val res = call.start(scope, surface)
         if (res.isFailure) {
           synchronized(lock) {
-            if (activeVideo === call) activeVideo = null
+            if (activeVideo === call) {
+              activeVideo = null
+              MuseLinkClient.chatEventListener = null
+            }
           }
           _state.value = LiveCallUiState(
             mode = LiveCallMode.VIDEO,
@@ -253,6 +260,36 @@ object LiveCallManager {
         }
       }
     }
+  }
+
+  private fun handleChatEventForVideo(e: com.portal.pebblebridge.muse.ChatEvent) {
+    if (_state.value.mode != LiveCallMode.VIDEO) return
+    val id = e.messageId.ifBlank { "chat-${System.currentTimeMillis()}" }
+    val role = e.str("role").lowercase()
+    when (e.event) {
+      "delta.text_append" -> {
+        val text = e.str("text")
+        if (text.isNotEmpty()) appendTurnDelta(TranscriptSpeaker.MUSE, id, text)
+      }
+      "delta.message_done" -> {
+        val text = e.str("display_text").ifEmpty { e.str("content") }
+        if (text.isNotBlank()) finalizeTurn(TranscriptSpeaker.MUSE, id, text)
+      }
+      else -> {
+        val text = e.str("display_text").ifEmpty { e.str("content") }.ifEmpty { e.str("text") }
+        if (text.isBlank()) return
+        if (role == "user" || e.event.contains("user", ignoreCase = true)) {
+          val clean = com.portal.pebblebridge.muse.MuseTurn.transcript(text)
+          if (clean.isNotBlank()) finalizeTurn(TranscriptSpeaker.USER, id, clean)
+        } else if (role == "assistant" || role == "muse" || e.event.contains("message", ignoreCase = true)) {
+          finalizeTurn(TranscriptSpeaker.MUSE, id, text)
+        }
+      }
+    }
+  }
+
+  fun isCallActive(): Boolean = synchronized(lock) {
+    activeVoice != null || activeVideo != null
   }
 
   fun attachVideoSurface(surface: Surface) {
@@ -297,6 +334,7 @@ object LiveCallManager {
       startJob = null
       v = activeVoice
       vid = activeVideo
+      MuseLinkClient.chatEventListener = null
     }
     jobToCancel?.cancel()
     if (v == null && vid == null) {

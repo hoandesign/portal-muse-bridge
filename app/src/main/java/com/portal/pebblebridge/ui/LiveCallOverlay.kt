@@ -1,9 +1,11 @@
 package com.portal.pebblebridge.ui
 
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +30,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,8 +39,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +53,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.portal.pebblebridge.call.LiveCallManager
 import com.portal.pebblebridge.call.LiveCallMode
 import com.portal.pebblebridge.call.LiveCallPhase
+import com.portal.pebblebridge.call.TranscriptSpeaker
+import com.portal.pebblebridge.call.TranscriptTurn
 import kotlinx.coroutines.delay
 
 /**
@@ -58,6 +66,14 @@ fun LiveCallOverlay() {
   if (call.phase == LiveCallPhase.IDLE) return
 
   val context = LocalContext.current
+  val view = LocalView.current
+
+  // Keep the Meta Portal screen awake while a call is active.
+  DisposableEffect(view) {
+    val prev = view.keepScreenOn
+    view.keepScreenOn = true
+    onDispose { view.keepScreenOn = prev }
+  }
 
   // Prevent Back button from hiding an active call behind HomeScreen/BridgeScreen.
   BackHandler(enabled = true) {
@@ -86,40 +102,12 @@ fun LiveCallOverlay() {
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .background(Color(0xF209090B))
+      .background(Color(0xF509090B))
       .clickable(
         indication = null,
         interactionSource = remember { MutableInteractionSource() },
       ) { /* consume pointer events so underlying screens cannot be tapped */ },
   ) {
-    if (call.mode == LiveCallMode.VIDEO && call.phase != LiveCallPhase.ERROR) {
-      val videoModifier = if (call.videoWidth > 0 && call.videoHeight > 0) {
-        Modifier
-          .align(Alignment.Center)
-          .aspectRatio(call.videoWidth.toFloat() / call.videoHeight.toFloat())
-      } else {
-        Modifier.fillMaxSize()
-      }
-      AndroidView(
-        factory = { ctx ->
-          SurfaceView(ctx).apply {
-            holder.addCallback(object : SurfaceHolder.Callback {
-              override fun surfaceCreated(holder: SurfaceHolder) {
-                LiveCallManager.attachVideoSurface(holder.surface)
-              }
-              override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                // Keep existing decoder on layout pass; LiveVideoCall skips duplicate attach.
-              }
-              override fun surfaceDestroyed(holder: SurfaceHolder) {
-                LiveCallManager.detachVideoSurface()
-              }
-            })
-          }
-        },
-        modifier = videoModifier,
-      )
-    }
-
     // Top status bar
     Row(
       modifier = Modifier
@@ -165,7 +153,7 @@ fun LiveCallOverlay() {
       }
     }
 
-    // Center content for Voice Call or Error
+    // Center content: Error, Video split-screen (rounded video left + transcript right), or Voice
     if (call.phase == LiveCallPhase.ERROR) {
       Column(
         modifier = Modifier
@@ -202,6 +190,72 @@ fun LiveCallOverlay() {
           ) { Text("Retry") }
         }
       }
+    } else if (call.mode == LiveCallMode.VIDEO) {
+      Row(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(start = 28.dp, end = 28.dp, top = 66.dp, bottom = 104.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        // Left: Rounded rectangle video card (TextureView supports native rounded clipping on API 28)
+        Box(
+          modifier = Modifier
+            .weight(0.42f)
+            .fillMaxHeight(),
+          contentAlignment = Alignment.Center,
+        ) {
+          val ratio = if (call.videoWidth > 0 && call.videoHeight > 0) {
+            (call.videoWidth.toFloat() / call.videoHeight.toFloat()).coerceIn(0.45f, 1.8f)
+          } else {
+            448f / 768f
+          }
+          val cardShape = RoundedCornerShape(24.dp)
+          Box(
+            modifier = Modifier
+              .fillMaxHeight()
+              .aspectRatio(ratio, matchHeightConstraintsFirst = true)
+              .clip(cardShape)
+              .background(Color(0xFF18181B))
+              .border(1.5.dp, Color(0x33FFFFFF), cardShape),
+            contentAlignment = Alignment.Center,
+          ) {
+            AndroidView(
+              factory = { ctx ->
+                TextureView(ctx).apply {
+                  var activeSurface: Surface? = null
+                  surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                      activeSurface?.release()
+                      val s = Surface(st)
+                      activeSurface = s
+                      LiveCallManager.attachVideoSurface(s)
+                    }
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                      LiveCallManager.detachVideoSurface()
+                      activeSurface?.release()
+                      activeSurface = null
+                      return true
+                    }
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                  }
+                }
+              },
+              modifier = Modifier.fillMaxSize(),
+            )
+          }
+        }
+
+        // Right: Live Transcript panel
+        TranscriptPanel(
+          turns = call.transcript,
+          emptyHint = if (call.muted) "Microphone is muted" else "Live transcript will appear here as you talk…",
+          modifier = Modifier
+            .weight(0.58f)
+            .fillMaxHeight(),
+        )
+      }
     } else if (call.mode == LiveCallMode.VOICE) {
       Column(
         modifier = Modifier
@@ -218,47 +272,13 @@ fun LiveCallOverlay() {
           fontSize = 15.sp,
           fontWeight = FontWeight.SemiBold,
         )
-        if (call.transcript.isNotEmpty()) {
-          val scroll = rememberScrollState()
-          LaunchedEffect(call.transcript.size, call.transcript.lastOrNull()?.text?.length) {
-            scroll.scrollTo(scroll.maxValue)
-          }
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(200.dp)
-              .background(Color(0xCC18181B), RoundedCornerShape(14.dp))
-              .padding(16.dp)
-              .verticalScroll(scroll),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            for (turn in call.transcript) {
-              val isUser = turn.speaker == com.portal.pebblebridge.call.TranscriptSpeaker.USER
-              Column(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .background(
-                    if (isUser) Color(0x3338BDF8) else Color(0x2234D399),
-                    RoundedCornerShape(10.dp),
-                  )
-                  .padding(horizontal = 12.dp, vertical = 8.dp),
-              ) {
-                Text(
-                  text = if (isUser) "You" else "Muse",
-                  color = if (isUser) Color(0xFF7DD3FC) else Color(0xFF6EE7B7),
-                  fontSize = 12.sp,
-                  fontWeight = FontWeight.Bold,
-                )
-                Text(
-                  text = turn.text,
-                  color = Color(0xFFF4F4F5),
-                  fontSize = 17.sp,
-                  lineHeight = 24.sp,
-                )
-              }
-            }
-          }
-        }
+        TranscriptPanel(
+          turns = call.transcript,
+          emptyHint = "Speak naturally — live transcript appears here…",
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(220.dp),
+        )
       }
     }
 
@@ -308,6 +328,79 @@ fun LiveCallOverlay() {
             .semantics { contentDescription = "End live call" },
         ) {
           Text("End Call", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun TranscriptPanel(
+  turns: List<TranscriptTurn>,
+  emptyHint: String,
+  modifier: Modifier = Modifier,
+) {
+  val panelShape = RoundedCornerShape(20.dp)
+  Column(
+    modifier = modifier
+      .clip(panelShape)
+      .background(Color(0xCC18181B))
+      .border(1.dp, Color(0x22FFFFFF), panelShape)
+      .padding(18.dp),
+  ) {
+    Text(
+      text = "LIVE TRANSCRIPT",
+      color = Color(0xFFA1A1AA),
+      fontSize = 11.sp,
+      fontWeight = FontWeight.Bold,
+      letterSpacing = 1.sp,
+    )
+    Spacer(modifier = Modifier.height(12.dp))
+    if (turns.isEmpty()) {
+      Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(
+          text = emptyHint,
+          color = Color(0xFF71717A),
+          fontSize = 15.sp,
+          textAlign = TextAlign.Center,
+        )
+      }
+    } else {
+      val scroll = rememberScrollState()
+      LaunchedEffect(turns.size, turns.lastOrNull()?.text?.length) {
+        scroll.scrollTo(scroll.maxValue)
+      }
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .verticalScroll(scroll),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        for (turn in turns) {
+          val isUser = turn.speaker == TranscriptSpeaker.USER
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .background(
+                if (isUser) Color(0x3338BDF8) else Color(0x2234D399),
+                RoundedCornerShape(12.dp),
+              )
+              .padding(horizontal = 14.dp, vertical = 10.dp),
+          ) {
+            Text(
+              text = if (isUser) "You" else "Muse",
+              color = if (isUser) Color(0xFF7DD3FC) else Color(0xFF6EE7B7),
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              text = turn.text,
+              color = Color(0xFFF4F4F5),
+              fontSize = 17.sp,
+              lineHeight = 24.sp,
+            )
+          }
         }
       }
     }

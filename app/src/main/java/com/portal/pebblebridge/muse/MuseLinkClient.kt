@@ -57,6 +57,9 @@ class MuseLinkClient(
     @Volatile
     var activeInstance: MuseLinkClient? = null
 
+    @Volatile
+    var chatEventListener: ((ChatEvent) -> Unit)? = null
+
     val sharedClient: OkHttpClient = OkHttpClient.Builder()
       .connectTimeout(15, TimeUnit.SECONDS)
       .readTimeout(0, TimeUnit.MILLISECONDS) // Keep WebSocket read open
@@ -600,7 +603,12 @@ class MuseLinkClient(
               return@forEach
             }
             Log.v(TAG, "event ${e.event}")
-            if (e.event == "client.invoke") clientInvoke(e) else router.add(e)
+            if (e.event == "client.invoke") {
+              clientInvoke(e)
+            } else {
+              router.add(e)
+              runCatching { chatEventListener?.invoke(e) }
+            }
           }
         } catch (e: Exception) {
           Log.w(TAG, "bad chat event stream", e)

@@ -41,9 +41,9 @@ class LiveVideoCall(
     private const val TAG = "LiveVideoCall"
     const val ECHO_TAIL_MS = 300L
     private const val REPLY_ACTIVITY_RMS = 300.0
-    private const val MEDIA_STALL_TIMEOUT_MS = 15_000L
-    private const val IDLE_TIMEOUT_MS = 90_000L
-    private const val OVERALL_TIMEOUT_MS = 10 * 60_000L
+    private const val MEDIA_STALL_TIMEOUT_MS = 30_000L
+    private const val IDLE_TIMEOUT_MS = 30 * 60_000L
+    private const val OVERALL_TIMEOUT_MS = 60 * 60_000L
   }
 
   val callId: String = UUID.randomUUID().toString()
