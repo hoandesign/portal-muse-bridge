@@ -77,23 +77,29 @@ class MiniAppStore(private val rootDir: File) {
 
   fun ensureSeeded() {
     synchronized(lock) {
-      if (manifestFile.exists()) return
-      installLocked(
-        id = "pomodoro",
-        name = "Pomodoro",
-        description = "25/5 focus timer with ring progress",
-        icon = "🍅",
-        html = BUILTIN_POMODORO_HTML,
-        source = "builtin",
-      )
-      installLocked(
-        id = "flip-clock",
-        name = "Flip Clock",
-        description = "Minimal full-screen desk clock",
-        icon = "🕒",
-        html = BUILTIN_FLIP_CLOCK_HTML,
-        source = "builtin",
-      )
+      val hasManifest = manifestFile.exists()
+      val existingPomodoro = _apps.value.firstOrNull { it.id == "pomodoro" }
+      if (!hasManifest || existingPomodoro?.source == "builtin") {
+        installLocked(
+          id = "pomodoro",
+          name = "Pomodoro",
+          description = "25/5 focus timer with ring progress",
+          icon = "🍅",
+          html = BUILTIN_POMODORO_HTML,
+          source = "builtin",
+        )
+      }
+      val existingClock = _apps.value.firstOrNull { it.id == "flip-clock" }
+      if (!hasManifest || existingClock?.source == "builtin") {
+        installLocked(
+          id = "flip-clock",
+          name = "Flip Clock",
+          description = "Minimal full-screen desk clock",
+          icon = "🕒",
+          html = BUILTIN_FLIP_CLOCK_HTML,
+          source = "builtin",
+        )
+      }
     }
   }
 
@@ -259,21 +265,21 @@ private val BUILTIN_POMODORO_HTML = """
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
-  body { background: #0f1115; color: #f4f4f5; height: 100vh; display: flex; align-items: center; justify-content: center; gap: 64px; user-select: none; }
-  .ring { position: relative; width: 320px; height: 320px; display: flex; align-items: center; justify-content: center; }
-  svg { transform: rotate(-90deg); width: 320px; height: 320px; }
-  .time { position: absolute; font-size: 72px; font-weight: 700; letter-spacing: 2px; font-variant-numeric: tabular-nums; }
-  .panel { display: flex; flex-direction: column; gap: 20px; min-width: 280px; }
-  .mode { font-size: 20px; color: #34d399; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; }
-  .btns { display: flex; gap: 14px; }
-  button { font-size: 20px; font-weight: 600; padding: 16px 28px; border-radius: 14px; border: 1px solid #27272a; background: #18181b; color: #f4f4f5; cursor: pointer; }
+  html, body { width: 100vw; height: 100vh; overflow: hidden; background: #0f1115; color: #f4f4f5; user-select: none; }
+  body { display: flex; align-items: center; justify-content: center; gap: clamp(24px, 5vw, 64px); padding: 64px 4vw 24px; }
+  .ring { position: relative; width: clamp(200px, 38vh, 320px); height: clamp(200px, 38vh, 320px); flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+  svg { transform: rotate(-90deg); width: 100%; height: 100%; }
+  .time { position: absolute; font-size: clamp(40px, 8vh, 72px); font-weight: 700; letter-spacing: 2px; font-variant-numeric: tabular-nums; }
+  .panel { display: flex; flex-direction: column; gap: clamp(12px, 2.5vh, 22px); min-width: 0; }
+  .mode { font-size: clamp(16px, 2.6vh, 22px); color: #34d399; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; }
+  .btns, .pills { display: flex; flex-wrap: wrap; gap: 10px; }
+  button { font-size: clamp(15px, 2.4vh, 20px); font-weight: 600; padding: clamp(12px, 2vh, 16px) clamp(18px, 2.5vw, 28px); border-radius: 14px; border: 1px solid #27272a; background: #18181b; color: #f4f4f5; cursor: pointer; min-height: 48px; }
   button.primary { background: #10b981; color: #052e16; border-color: #10b981; }
   button:active { transform: scale(0.97); }
-  .pills { display: flex; gap: 10px; }
-  .pills button { padding: 10px 18px; font-size: 16px; }
+  .pills button { padding: 10px 16px; font-size: clamp(13px, 2vh, 16px); }
   .pills button.active { background: #27272a; border-color: #34d399; color: #34d399; }
 </style>
 </head>
@@ -337,15 +343,16 @@ private val BUILTIN_FLIP_CLOCK_HTML = """
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
-  body { background: #09090b; color: #fafafa; height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; user-select: none; }
-  .row { display: flex; gap: 24px; align-items: center; }
-  .card { background: #18181b; border: 1px solid #27272a; border-radius: 28px; width: 280px; height: 280px; display: flex; align-items: center; justify-content: center; font-size: 164px; font-weight: 800; font-variant-numeric: tabular-nums; position: relative; box-shadow: 0 20px 50px rgba(0,0,0,0.6); }
+  html, body { width: 100vw; height: 100vh; overflow: hidden; background: #09090b; color: #fafafa; user-select: none; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(16px, 4vh, 32px); padding: 64px 4vw 24px; }
+  .row { display: flex; gap: clamp(10px, 2vw, 24px); align-items: center; justify-content: center; width: 100%; }
+  .card { background: #18181b; border: 1px solid #27272a; border-radius: clamp(16px, 2.5vw, 28px); width: clamp(140px, 24vw, 270px); height: clamp(140px, 38vh, 270px); display: flex; align-items: center; justify-content: center; font-size: clamp(64px, 14vw, 156px); font-weight: 800; font-variant-numeric: tabular-nums; position: relative; box-shadow: 0 20px 50px rgba(0,0,0,0.6); }
   .card::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 3px; background: #09090b; }
-  .colon { font-size: 120px; font-weight: 800; color: #52525b; }
-  .date { font-size: 28px; color: #a1a1aa; letter-spacing: 3px; text-transform: uppercase; font-weight: 600; }
+  .colon { font-size: clamp(48px, 10vw, 110px); font-weight: 800; color: #52525b; }
+  .date { font-size: clamp(16px, 3vh, 28px); color: #a1a1aa; letter-spacing: 3px; text-transform: uppercase; font-weight: 600; text-align: center; }
 </style>
 </head>
 <body>

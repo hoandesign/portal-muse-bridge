@@ -181,7 +181,7 @@ private fun AppLauncherView() {
         }
       } else {
         LazyVerticalGrid(
-          columns = GridCells.Fixed(3),
+          columns = GridCells.Adaptive(minSize = 260.dp),
           modifier = Modifier.weight(1f).fillMaxWidth(),
           contentPadding = PaddingValues(bottom = 12.dp),
           horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -453,6 +453,8 @@ private fun MiniAppRuntimeView(app: RunningMiniApp) {
           settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
             allowFileAccess = false
             allowContentAccess = false
             @Suppress("DEPRECATION")

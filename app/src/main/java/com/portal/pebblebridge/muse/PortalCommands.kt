@@ -147,10 +147,18 @@ object PortalCommands {
     },
     PortalCommand(
       "portal.app_guide",
-      "Use BEFORE building a Portal mini-app to learn the Portal screen size (1280x800), HTML/CSS/JS WebView runtime rules, and window.PortalBridge JavaScript API.",
+      "Use BEFORE building a Portal mini-app to learn the Portal's exact screen dimensions, HTML/CSS/JS WebView runtime rules, and window.PortalBridge JavaScript API.",
     ) { _ ->
+      val dm = appContext?.resources?.displayMetrics
+      val widthPx = dm?.widthPixels ?: 1280
+      val heightPx = dm?.heightPixels ?: 800
+      val density = dm?.density ?: 1f
+      val cssW = (widthPx / density).toInt()
+      val cssH = (heightPx / density).toInt()
       JSONObject()
-        .put("screen", "1280x800 landscape touchscreen (Meta Portal, Android 9 WebView)")
+        .put("screen_px", "${widthPx}x${heightPx}")
+        .put("viewport_css_px", "${cssW}x${cssH}")
+        .put("density", density.toDouble())
         .put("max_html_bytes", com.portal.pebblebridge.apps.MiniAppStore.MAX_HTML_BYTES)
         .put("max_apps", com.portal.pebblebridge.apps.MiniAppStore.MAX_APPS)
         .put("js_bridge", JSONObject()
@@ -160,7 +168,12 @@ object PortalCommands {
           .put("window.PortalBridge.sendToMuse(text)", "Send a chat message back to Muse")
           .put("window.PortalBridge.celebrate()", "Trigger the Portal robot celebration")
           .put("window.PortalBridge.closeApp()", "Exit back to the Portal Apps launcher"))
-        .put("tips", "Write a self-contained single HTML document with inline CSS/JS, dark-friendly high-contrast UI, large touch targets (>=56px), and no external CDN dependencies unless necessary.")
+        .put(
+          "tips",
+          "Include <meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>. " +
+            "Design for the exact ${cssW}x${cssH} CSS viewport with fluid 100vw/100vh/clamp() sizing, overflow:hidden, " +
+            "at least 64px top padding so the floating top-right Apps/Home pill never overlaps controls, dark-friendly high-contrast UI, and >=56px touch targets.",
+        )
     },
     PortalCommand(
       "portal.app_run",
