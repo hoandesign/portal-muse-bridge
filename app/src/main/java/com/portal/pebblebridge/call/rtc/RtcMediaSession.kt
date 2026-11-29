@@ -91,6 +91,8 @@ class RtcMediaSession(
   private var txTs = RANDOM.nextInt().toLong() and 0xFFFFFFFFL
   private var lastAudioSeq: Int? = null
   private val lastPliAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+  private val stunSentCount = java.util.concurrent.atomic.AtomicInteger(0)
+  private val stunRxCount = java.util.concurrent.atomic.AtomicInteger(0)
   private var videoDims: Pair<Int, Int>? = null
   @Volatile var lastConsentAtMs = System.currentTimeMillis()
     private set
@@ -128,8 +130,11 @@ class RtcMediaSession(
     }
 
     if (winner == null) {
+      val pathSummary = synchronized(paths) { paths.joinToString(",") { it.kind }.ifBlank { "none" } }
+      val diag = "paths=$pathSummary, sent=${stunSentCount.get()}, rx=${stunRxCount.get()}"
+      Log.w(TAG, "ICE failed to $host:$port ($diag)")
       close()
-      throw IOException("No ICE connectivity to media edge $host:$port")
+      throw IOException("No ICE connectivity to $host:$port ($diag)")
     }
 
     synchronized(paths) {
@@ -158,7 +163,8 @@ class RtcMediaSession(
       DatagramSocket().apply {
         connect(InetSocketAddress(addr, port))
       }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      Log.d(TAG, "openUdp($kind, $addr) failed: ${e.message}")
       return
     }
     val sendLock = Any()
@@ -166,7 +172,11 @@ class RtcMediaSession(
       override val kind: String = kind
       override fun send(data: ByteArray) {
         synchronized(sendLock) {
-          runCatching { socket.send(DatagramPacket(data, data.size)) }
+          try {
+            socket.send(DatagramPacket(data, data.size, addr, port))
+          } catch (e: Exception) {
+            Log.d(TAG, "UDP send($kind) failed: ${e.message}")
+          }
         }
       }
       override fun close() {
@@ -195,31 +205,35 @@ class RtcMediaSession(
           onPacket(path, buf.copyOfRange(0, pkt.length))
         }
       }
-    } catch (_: Exception) {
-      // Closed or socket error
+    } catch (e: Exception) {
+      if (!closed.get()) Log.d(TAG, "UDP receive($kind) ended: ${e.message}")
     }
   }
 
   private fun openTcp(addr: InetAddress) {
+    val kind = if (addr is Inet4Address) "tcp4" else "tcp6"
     val socket = try {
       Socket().apply {
         tcpNoDelay = true
         connect(InetSocketAddress(addr, port), 5_000)
       }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      Log.d(TAG, "openTcp($kind, $addr) failed: ${e.message}")
       return
     }
     val out = DataOutputStream(socket.getOutputStream())
     val input = DataInputStream(socket.getInputStream())
     val sendLock = Any()
     val path = object : MediaPath {
-      override val kind: String = if (addr is Inet4Address) "tcp4" else "tcp6"
+      override val kind: String = kind
       override fun send(data: ByteArray) {
         synchronized(sendLock) {
-          runCatching {
+          try {
             out.writeShort(data.size)
             out.write(data)
             out.flush()
+          } catch (e: Exception) {
+            Log.d(TAG, "TCP send($kind) failed: ${e.message}")
           }
         }
       }
@@ -263,6 +277,7 @@ class RtcMediaSession(
     if (pendingChecks.size > 64) {
       pendingChecks.keys.firstOrNull()?.let { pendingChecks.remove(it) }
     }
+    stunSentCount.incrementAndGet()
     path.send(packet)
   }
 
@@ -280,6 +295,7 @@ class RtcMediaSession(
 
   private fun onPacket(path: MediaPath, data: ByteArray) {
     if (StunCodec.isStun(data)) {
+      stunRxCount.incrementAndGet()
       if (data.size < 20) return
       val txid = data.copyOfRange(8, 20)
       val key = txid.joinToString("") { "%02x".format(it) }

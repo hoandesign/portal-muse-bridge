@@ -36,8 +36,10 @@ class LiveVoiceCall(
   private val deviceId: String,
   private val threadId: String? = null,
   private val halfDuplex: Boolean = true,
-  private val onSubtitleDelta: (String) -> Unit = {},
-  private val onSubtitleDone: (String) -> Unit = {},
+  private val onUserTranscriptDelta: (String, String) -> Unit = { _, _ -> },
+  private val onUserTranscriptDone: (String, String) -> Unit = { _, _ -> },
+  private val onSubtitleDelta: (String, String) -> Unit = { _, _ -> },
+  private val onSubtitleDone: (String, String) -> Unit = { _, _ -> },
   private val onStateChanged: (String) -> Unit = {},
   private val onEnded: (String) -> Unit = {},
 ) {
@@ -267,19 +269,37 @@ class LiveVoiceCall(
             if (fencedResponseId != newId) fencedResponseId = null
           }
         }
-        "response.output_audio_transcript.delta" -> {
+        "response.output_audio_transcript.delta", "response.audio_transcript.delta" -> {
           val delta = if (event.isNull("delta")) "" else event.optString("delta", "")
-          if (delta.isNotEmpty() && (fencedResponseId == null || fencedResponseId != activeResponseId)) {
-            onSubtitleDelta(delta)
+          val rid = event.optString("response_id").takeIf { it.isNotBlank() } ?: activeResponseId ?: "muse"
+          if (delta.isNotEmpty() && (fencedResponseId == null || fencedResponseId != rid)) {
+            onSubtitleDelta(rid, delta)
           }
         }
-        "response.output_audio_transcript.done" -> {
+        "response.output_audio_transcript.done", "response.audio_transcript.done" -> {
           val transcript = if (event.isNull("transcript")) "" else event.optString("transcript", "")
-          if (transcript.isNotEmpty() && (fencedResponseId == null || fencedResponseId != activeResponseId)) {
-            onSubtitleDone(transcript)
+          val rid = event.optString("response_id").takeIf { it.isNotBlank() } ?: activeResponseId ?: "muse"
+          if (transcript.isNotEmpty() && (fencedResponseId == null || fencedResponseId != rid)) {
+            onSubtitleDone(rid, transcript)
           }
         }
-        "conversation.item.added" -> {
+        "conversation.item.input_audio_transcription.delta" -> {
+          val delta = if (event.isNull("delta")) "" else event.optString("delta", "")
+          val itemId = event.optString("item_id").takeIf { it.isNotBlank() } ?: "user-live"
+          if (delta.isNotEmpty()) {
+            lastActivityMs = System.currentTimeMillis()
+            onUserTranscriptDelta(itemId, delta)
+          }
+        }
+        "conversation.item.input_audio_transcription.completed" -> {
+          val transcript = if (event.isNull("transcript")) "" else event.optString("transcript", "").trim()
+          val itemId = event.optString("item_id").takeIf { it.isNotBlank() } ?: "user-${System.currentTimeMillis()}"
+          if (transcript.isNotEmpty()) {
+            lastActivityMs = System.currentTimeMillis()
+            onUserTranscriptDone(itemId, transcript)
+          }
+        }
+        "conversation.item.added", "conversation.item.created", "conversation.item.done" -> {
           val item = event.optJSONObject("item")
           if (item?.optString("type") == "session_control" &&
             item.optString("name", "").trim().equals("stop", ignoreCase = true)
@@ -288,12 +308,51 @@ class LiveVoiceCall(
             if (stopped.compareAndSet(false, true)) {
               callScope?.launch(Dispatchers.IO) { cleanup("remote_stop") }
             }
+          } else if (item?.optString("role") == "user") {
+            val itemId = item.optString("id").takeIf { it.isNotBlank() } ?: "user-${System.currentTimeMillis()}"
+            val content = item.optJSONArray("content")
+            if (content != null) {
+              val sb = StringBuilder()
+              for (i in 0 until content.length()) {
+                val part = content.optJSONObject(i) ?: continue
+                val text = when {
+                  !part.isNull("transcript") -> part.optString("transcript", "")
+                  !part.isNull("text") -> part.optString("text", "")
+                  else -> ""
+                }
+                if (text.isNotBlank()) {
+                  if (sb.isNotEmpty()) sb.append(' ')
+                  sb.append(text.trim())
+                }
+              }
+              if (sb.isNotEmpty()) {
+                lastActivityMs = System.currentTimeMillis()
+                onUserTranscriptDone(itemId, sb.toString())
+              }
+            }
+          }
+        }
+        "hatch.voice.turn_started" -> {
+          val userText = listOf("transcript", "user_text", "text")
+            .firstOrNull { !event.isNull(it) && event.optString(it).isNotBlank() }
+            ?.let { event.optString(it).trim() }
+          if (!userText.isNullOrEmpty()) {
+            val tid = event.optString("turn_id").ifBlank { event.optString("item_id").ifBlank { "user-${System.currentTimeMillis()}" } }
+            onUserTranscriptDone(tid, userText)
           }
         }
         "error" -> {
           val err = event.optJSONObject("error")
           if (err?.optString("code") == "session_dead" || !ready.isCompleted) {
             ready.completeExceptionally(IOException("Voice session failed"))
+          }
+        }
+        else -> {
+          if (kind.isNotBlank() && kind != "continuous_audio_video.delta" &&
+            kind != "response.output_audio.delta" && kind != "response.audio.delta" &&
+            kind != "response.done" && kind != "response.completed"
+          ) {
+            Log.d(TAG, "Voice event: $kind")
           }
         }
       }

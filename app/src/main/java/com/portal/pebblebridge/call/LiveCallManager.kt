@@ -20,12 +20,21 @@ import kotlinx.coroutines.launch
 
 enum class LiveCallMode { NONE, VOICE, VIDEO }
 enum class LiveCallPhase { IDLE, CONNECTING, ACTIVE, ENDING, ERROR }
+enum class TranscriptSpeaker { USER, MUSE }
+
+data class TranscriptTurn(
+  val id: String,
+  val speaker: TranscriptSpeaker,
+  val text: String,
+  val isFinal: Boolean = false,
+)
 
 data class LiveCallUiState(
   val mode: LiveCallMode = LiveCallMode.NONE,
   val phase: LiveCallPhase = LiveCallPhase.IDLE,
   val statusText: String = "",
-  val subtitle: String = "",
+  val chatLabel: String = "Main Chat",
+  val transcript: List<TranscriptTurn> = emptyList(),
   val muted: Boolean = false,
   val videoWidth: Int = 0,
   val videoHeight: Int = 0,
@@ -37,6 +46,7 @@ data class LiveCallUiState(
  * Coordinates one active Live Voice or Live Video call at a time and exposes UI state to Compose.
  */
 object LiveCallManager {
+  private const val MAX_TRANSCRIPT_TURNS = 40
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val _state = MutableStateFlow(LiveCallUiState())
   val state: StateFlow<LiveCallUiState> = _state.asStateFlow()
@@ -49,6 +59,41 @@ object LiveCallManager {
 
   private fun hasMicPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+  private fun appendTurnDelta(speaker: TranscriptSpeaker, id: String, delta: String) {
+    if (delta.isEmpty()) return
+    _state.update { s ->
+      val list = s.transcript.toMutableList()
+      val idx = list.indexOfLast { it.speaker == speaker && it.id == id && !it.isFinal }
+      if (idx >= 0) {
+        val prev = list[idx]
+        list[idx] = prev.copy(text = (prev.text + delta).takeLast(1200))
+      } else {
+        list.add(TranscriptTurn(id = id, speaker = speaker, text = delta.trimStart(), isFinal = false))
+      }
+      s.copy(transcript = list.takeLast(MAX_TRANSCRIPT_TURNS))
+    }
+  }
+
+  private fun finalizeTurn(speaker: TranscriptSpeaker, id: String, fullText: String) {
+    val clean = fullText.trim()
+    if (clean.isEmpty()) return
+    _state.update { s ->
+      val list = s.transcript.toMutableList()
+      val idx = list.indexOfLast { it.speaker == speaker && it.id == id }
+      if (idx >= 0) {
+        list[idx] = list[idx].copy(text = clean.takeLast(1200), isFinal = true)
+      } else {
+        list.add(TranscriptTurn(id = id, speaker = speaker, text = clean.takeLast(1200), isFinal = true))
+      }
+      s.copy(transcript = list.takeLast(MAX_TRANSCRIPT_TURNS))
+    }
+  }
+
+  private fun configuredThreadId(): Pair<String?, String> {
+    val saved = BridgeRepository.config.value.museSessionId.trim()
+    return if (saved.isNotEmpty()) saved to "Side Chat" else null to "Main Chat"
+  }
 
   fun startVoiceCall(context: Context) {
     if (!hasMicPermission(context)) {
@@ -68,18 +113,17 @@ object LiveCallManager {
       )
       return
     }
+    val (threadId, chatLabel) = configuredThreadId()
     synchronized(lock) {
       if (activeVoice != null || activeVideo != null) return
       val call = LiveVoiceCall(
         linkClient = client,
         deviceId = BridgeRepository.nodeId.ifBlank { "homelink-e1890c" },
-        threadId = null,
-        onSubtitleDelta = { delta ->
-          _state.update { it.copy(subtitle = (it.subtitle + delta).takeLast(1200)) }
-        },
-        onSubtitleDone = { full ->
-          _state.update { it.copy(subtitle = full.takeLast(1200)) }
-        },
+        threadId = threadId,
+        onUserTranscriptDelta = { id, delta -> appendTurnDelta(TranscriptSpeaker.USER, id, delta) },
+        onUserTranscriptDone = { id, text -> finalizeTurn(TranscriptSpeaker.USER, id, text) },
+        onSubtitleDelta = { id, delta -> appendTurnDelta(TranscriptSpeaker.MUSE, id, delta) },
+        onSubtitleDone = { id, full -> finalizeTurn(TranscriptSpeaker.MUSE, id, full) },
         onStateChanged = { msg ->
           _state.update {
             it.copy(
@@ -112,6 +156,7 @@ object LiveCallManager {
         mode = LiveCallMode.VOICE,
         phase = LiveCallPhase.CONNECTING,
         statusText = "Starting voice call…",
+        chatLabel = chatLabel,
       )
       startJob = scope.launch {
         val res = call.start(scope)
@@ -122,6 +167,7 @@ object LiveCallManager {
           _state.value = LiveCallUiState(
             mode = LiveCallMode.VOICE,
             phase = LiveCallPhase.ERROR,
+            chatLabel = chatLabel,
             lastError = res.exceptionOrNull()?.message ?: "Voice call failed",
           )
         }
@@ -147,12 +193,13 @@ object LiveCallManager {
       )
       return
     }
+    val (threadId, chatLabel) = configuredThreadId()
     synchronized(lock) {
       if (activeVoice != null || activeVideo != null) return
       val call = LiveVideoCall(
         linkClient = client,
         deviceId = BridgeRepository.nodeId.ifBlank { "homelink-e1890c" },
-        threadId = null,
+        threadId = threadId,
         onStateChanged = { msg ->
           _state.update {
             it.copy(
@@ -189,6 +236,7 @@ object LiveCallManager {
         mode = LiveCallMode.VIDEO,
         phase = LiveCallPhase.CONNECTING,
         statusText = "Starting video call…",
+        chatLabel = chatLabel,
       )
       startJob = scope.launch {
         val res = call.start(scope, surface)
@@ -199,6 +247,7 @@ object LiveCallManager {
           _state.value = LiveCallUiState(
             mode = LiveCallMode.VIDEO,
             phase = LiveCallPhase.ERROR,
+            chatLabel = chatLabel,
             lastError = res.exceptionOrNull()?.message ?: "Video call failed",
           )
         }

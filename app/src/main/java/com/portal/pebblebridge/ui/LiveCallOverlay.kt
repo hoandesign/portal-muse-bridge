@@ -149,6 +149,13 @@ fun LiveCallOverlay() {
           fontSize = 16.sp,
           fontWeight = FontWeight.Bold,
         )
+        Box(
+          modifier = Modifier
+            .background(Color(0x33FFFFFF), RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        ) {
+          Text(call.chatLabel, color = Color(0xFFE4E4E7), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
         if (call.statusText.isNotBlank()) {
           Text("· ${call.statusText}", color = Color(0xFFD4D4D8), fontSize = 13.sp)
         }
@@ -199,35 +206,57 @@ fun LiveCallOverlay() {
       Column(
         modifier = Modifier
           .align(Alignment.Center)
-          .fillMaxWidth(0.8f)
-          .padding(vertical = 80.dp),
+          .fillMaxWidth(0.84f)
+          .padding(top = 64.dp, bottom = 96.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
-        BridgeAvatar(modifier = Modifier.size(132.dp))
+        BridgeAvatar(modifier = Modifier.size(104.dp))
         Text(
           text = if (call.muted) "Microphone Muted" else if (call.phase == LiveCallPhase.ACTIVE) "Listening & Speaking Live" else call.statusText,
           color = if (call.muted) Color(0xFFFBBF24) else Color(0xFF34D399),
           fontSize = 15.sp,
           fontWeight = FontWeight.SemiBold,
         )
-        if (call.subtitle.isNotBlank()) {
+        if (call.transcript.isNotEmpty()) {
           val scroll = rememberScrollState()
-          LaunchedEffect(call.subtitle) { scroll.scrollTo(scroll.maxValue) }
-          Box(
+          LaunchedEffect(call.transcript.size, call.transcript.lastOrNull()?.text?.length) {
+            scroll.scrollTo(scroll.maxValue)
+          }
+          Column(
             modifier = Modifier
               .fillMaxWidth()
-              .height(140.dp)
-              .background(Color(0xCC18181B), RoundedCornerShape(12.dp))
+              .height(200.dp)
+              .background(Color(0xCC18181B), RoundedCornerShape(14.dp))
               .padding(16.dp)
               .verticalScroll(scroll),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            Text(
-              text = call.subtitle,
-              color = Color(0xFFF4F4F5),
-              fontSize = 18.sp,
-              lineHeight = 26.sp,
-            )
+            for (turn in call.transcript) {
+              val isUser = turn.speaker == com.portal.pebblebridge.call.TranscriptSpeaker.USER
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .background(
+                    if (isUser) Color(0x3338BDF8) else Color(0x2234D399),
+                    RoundedCornerShape(10.dp),
+                  )
+                  .padding(horizontal = 12.dp, vertical = 8.dp),
+              ) {
+                Text(
+                  text = if (isUser) "You" else "Muse",
+                  color = if (isUser) Color(0xFF7DD3FC) else Color(0xFF6EE7B7),
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = turn.text,
+                  color = Color(0xFFF4F4F5),
+                  fontSize = 17.sp,
+                  lineHeight = 24.sp,
+                )
+              }
+            }
           }
         }
       }
