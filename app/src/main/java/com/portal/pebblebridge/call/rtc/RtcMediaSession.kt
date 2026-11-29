@@ -93,6 +93,7 @@ class RtcMediaSession(
   private val lastPliAtMs = java.util.concurrent.atomic.AtomicLong(0L)
   private val stunSentCount = java.util.concurrent.atomic.AtomicInteger(0)
   private val stunRxCount = java.util.concurrent.atomic.AtomicInteger(0)
+  @Volatile private var lastSocketError: String = ""
   private var videoDims: Pair<Int, Int>? = null
   @Volatile var lastConsentAtMs = System.currentTimeMillis()
     private set
@@ -131,7 +132,9 @@ class RtcMediaSession(
 
     if (winner == null) {
       val pathSummary = synchronized(paths) { paths.joinToString(",") { it.kind }.ifBlank { "none" } }
-      val diag = "paths=$pathSummary, sent=${stunSentCount.get()}, rx=${stunRxCount.get()}"
+      val addrSummary = addrs.joinToString(",") { it.hostAddress ?: it.toString() }
+      val errPart = if (lastSocketError.isNotBlank()) ", err=$lastSocketError" else ""
+      val diag = "addrs=[$addrSummary], paths=$pathSummary, sent=${stunSentCount.get()}, rx=${stunRxCount.get()}$errPart"
       Log.w(TAG, "ICE failed to $host:$port ($diag)")
       close()
       throw IOException("No ICE connectivity to $host:$port ($diag)")
@@ -160,11 +163,10 @@ class RtcMediaSession(
   private fun openUdp(addr: InetAddress) {
     val kind = if (addr is Inet6Address) "udp6" else "udp4"
     val socket = try {
-      DatagramSocket().apply {
-        connect(InetSocketAddress(addr, port))
-      }
+      DatagramSocket()
     } catch (e: Exception) {
-      Log.d(TAG, "openUdp($kind, $addr) failed: ${e.message}")
+      lastSocketError = "$kind bind: ${e.javaClass.simpleName}: ${e.message}"
+      Log.w(TAG, "openUdp($kind, $addr) failed: ${e.message}")
       return
     }
     val sendLock = Any()
@@ -175,6 +177,7 @@ class RtcMediaSession(
           try {
             socket.send(DatagramPacket(data, data.size, addr, port))
           } catch (e: Exception) {
+            lastSocketError = "$kind send: ${e.javaClass.simpleName}: ${e.message}"
             Log.d(TAG, "UDP send($kind) failed: ${e.message}")
           }
         }
@@ -201,12 +204,15 @@ class RtcMediaSession(
       while (!closed.get() && !socket.isClosed) {
         pkt.length = buf.size
         socket.receive(pkt)
-        if (pkt.length > 0) {
+        if (pkt.length > 0 && pkt.port == port && pkt.address == addr) {
           onPacket(path, buf.copyOfRange(0, pkt.length))
         }
       }
     } catch (e: Exception) {
-      if (!closed.get()) Log.d(TAG, "UDP receive($kind) ended: ${e.message}")
+      if (!closed.get()) {
+        lastSocketError = "$kind rx: ${e.javaClass.simpleName}: ${e.message}"
+        Log.d(TAG, "UDP receive($kind) ended: ${e.message}")
+      }
     }
   }
 
@@ -218,6 +224,9 @@ class RtcMediaSession(
         connect(InetSocketAddress(addr, port), 5_000)
       }
     } catch (e: Exception) {
+      if (lastSocketError.isBlank()) {
+        lastSocketError = "$kind connect: ${e.javaClass.simpleName}: ${e.message}"
+      }
       Log.d(TAG, "openTcp($kind, $addr) failed: ${e.message}")
       return
     }
