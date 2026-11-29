@@ -142,6 +142,11 @@ Ideas and protocol details here come from [hey-muse](https://github.com/wobsoria
 - **Spoken answers.** Answers and messages are read aloud with Android text-to-speech, using the Portal's built-in voice (English, French, German, Italian, Spanish). It has no Vietnamese voice, so Vietnamese answers are shown on screen but not read aloud. **Settings → Muse** shows the voice engine's status.
 - **Auto play and History.** Finished answers, Muse's messages and timers play one after another (shown and spoken), so a new one never cuts off the last. Long answers flip through pages. Tap the bubble to skip. Everything is kept in **HISTORY** (bottom-right of the home screen, last 200, saved across restarts); tap an entry to play it again. Turn auto play off in **Settings → Muse** and answers wait in History with a "new" count.
 - **Several notes at once.** When notes queue up, Muse answers them together in one reply. The app shows that answer once and marks the earlier notes "answered with the next one".
+- **Live Voice & Video Calls.** Tap **CALL** or **VIDEO** in the bottom-right bar of the home screen (or in **Settings → Status**) to start a real-time call with Muse:
+  - **Voice Call** streams 2-way PCM16LE 24 kHz audio over Noise (`/voice/realtime`) with separated **You / Muse** live transcript bubbles, **Mute**, **Interrupt** (barge-in), and automatic hang-up when you say goodbye.
+  - **Video Call** uses a split-screen layout — Muse's hardware-decoded H.264 video in a rounded card on the left and the live transcript on the right — over ICE-lite (UDP/TCP), STUN, SRTP, and Opus 48 kHz mono (`/voice/calls/media-endpoint` + `/voice/calls/join`).
+  - If a **side chat ID** is saved in **Settings → ⚙ Connection**, calls route into that **Side Chat**; otherwise they use **Main Chat**. While a call is active, the screen stays awake and Android TTS is suppressed so notifications don't talk over the call.
+- **Zalo Bot bridge.** Configure a Zalo Bot token in **Settings → Muse** to forward incoming Zalo messages to Muse via long-polling (`getUpdates`) and send Muse's reply back (`sendMessage`), with no public webhook needed.
 - **Muse controls the Portal.** The Portal tells Muse which commands it offers, and Muse calls them when you ask (for example "set a 10 minute tea timer on my Portal"):
 
 | Command | What it does |
@@ -152,6 +157,7 @@ Ideas and protocol details here come from [hey-muse](https://github.com/wobsoria
 | `portal.set_volume` | Sets the Portal's volume (0–100) |
 | `portal.set_theme` | Switches the color theme |
 | `portal.celebrate` | Makes the robot jump and cheer |
+| `portal.end_call` | Ends the currently active Live Voice or Live Video call on the Portal (e.g. when you say goodbye) |
 | `portal.anilist_lists` | Fetches your anime lists (watching, planning, completed, …) from Portal Ani |
 | `portal.anilist_airing` | Fetches today's or this week's airing anime schedule from Portal Ani |
 | `portal.anilist_search` | Searches anime on AniList via Portal Ani |
@@ -181,11 +187,12 @@ Set an **MCP token** in **Settings → ⚙ Connection** to require `Authorizatio
 ## How it works
 
 - `ble/`: GATT server and community pairing v5 (ECDH, encrypted envelopes, `provision_v2`), mirroring the Linux SDK.
-- `muse/`: `fetch_vms`, token refresh, and the Noise XX WebSocket link to `wss://<noise_host>/v1/noise` (default `hatch.metaaivm.com`), `link.register`, and `/chat/stream`.
+- `muse/`: `fetch_vms`, token refresh (`RefreshGate`), and the Noise XX WebSocket link to `wss://<noise_host>/v1/noise?vm_id=…&app_id=hatch-web` (default `hatch.metaaivm.com`), Gadget API control stream (`POST /api/gadget/control` on `ServiceType 6`), `/chat/stream`, and `/chat/subscribe`.
+- `call/`: Live Voice Call (`/voice/realtime` NDJSON + PCM16LE 24 kHz) and Live Video Call (`call/rtc/`: Thrift Compact JOIN, ICE-lite UDP/TCP, STUN, SRTP, Concentus Opus 48 kHz mono, and `MediaCodec` H.264 decoding).
+- `zalo/`: Zalo Bot Platform long-polling bridge (`getUpdates` → Muse → `sendMessage`).
 - `server/`: a small HTTP server for `/ingest`, MCP and `/health`.
 - `home/`: home-screen settings, Open-Meteo weather with IP location, month-grid math, and the screensaver (`HomeDreamService`, `ScreensaverGuard`).
-- `ui/home/`: the pixel UI. `PixelRobot` is drawn in code from rectangles; `HomeScreen` holds the clock, calendar, weather and dialog box; `Pixel.kt` has the themes and fonts.
-- `ui/settings/`: the Home screen and Screensaver tabs.
+- `ui/`: `LiveCallOverlay` (full-screen Voice & split-screen Video call UI), `ui/home/` (pixel UI with `PixelRobot`, `HomeScreen`, `Pixel.kt`), and `ui/settings/`.
 
 The protocol follows Meta's [muse-gadget-sdk](https://github.com/facebookincubator/muse-gadget-sdk) (Apache-2.0). If you have a Raspberry Pi, that SDK's `linux/examples/pebble_ring_bridge.py` is the officially supported way to do the same thing.
 
