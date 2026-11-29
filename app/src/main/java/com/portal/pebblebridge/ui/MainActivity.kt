@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
           )
         }
           }
+          MiniAppHostOverlay()
           LiveCallOverlay()
         }
       }

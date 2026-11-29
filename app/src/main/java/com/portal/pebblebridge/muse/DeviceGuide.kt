@@ -37,20 +37,21 @@ object DeviceGuide {
   val GUIDE_MARKDOWN: String = """
 # Meta Portal Muse Bridge
 
-A 1st-gen Meta Portal (1280x800 landscape touchscreen, Android 9) running a Game Boy-style four-shade pixel home screen and screensaver for Muse.
+1st-gen Meta Portal (1280x800 landscape touchscreen, Android 9) running a Game Boy-style four-shade pixel home screen and screensaver for Muse.
 
 ## What it shows and can do
 
-- **Pixel home**: 8-bit robot with a typed speech bubble on the left; pixel clock, date, local weather, active timer countdowns, and month calendar on the right. Seven themes (`classic`, `pocket`, `ice`, `sunset`, `sakura`, `virtual boy`, `matcha`) switch via `portal.set_theme`. `portal.show_message` shows a note in the bubble; `portal.celebrate` cheers; `portal.set_volume` sets media volume (0-100).
-- **Ring notes**: Receives transcribed Pebble Index 01 ring voice notes over a local webhook and forwards them to Muse (main or side chat). Replies appear in the bubble and History (last 200).
-- **Voice and speech**: Holding the robot records a 16 kHz WAV voice note to Muse. Replies paginate on screen and speak via Android TTS (EN, FR, DE, IT, ES; no built-in Vietnamese voice, so Vietnamese displays silently unless installed).
-- **Timers and alarms**: `portal.start_timer`, `portal.set_alarm` (24-hour HH:MM), `portal.list_timers`, and `portal.cancel_timers` persist across restarts, count down under the date, and ring with beeps and a bubble.
-- **Weather**: Shows current local temperature and conditions from Open-Meteo (C/F); display-only (no weather command).
-- **PortalAni**: When `portal.anilist_*` commands are listed, bridges locally to PortalAni for AniList lists (`portal.anilist_lists`), airing schedules (`portal.anilist_airing`), search (`portal.anilist_search`), and list updates (`portal.anilist_update`); look up `media_id` before updating.
+- **Pixel home**: 8-bit robot with speech bubble on the left; clock, date, weather, timer countdowns, and calendar on the right. Seven themes (`classic`, `pocket`, `ice`, `sunset`, `sakura`, `virtual boy`, `matcha`) via `portal.set_theme`. `portal.show_message`, `portal.celebrate`, `portal.set_volume` (0-100).
+- **Ring notes**: Receives transcribed Pebble Index 01 voice notes over a local webhook and forwards them to Muse; replies show in the bubble and History (last 200).
+- **Voice and speech**: Hold robot for a 16 kHz WAV voice note, or start live voice/video calls (`portal.end_call` hangs up). Replies speak via Android TTS (EN/FR/DE/IT/ES; Vietnamese displays silently).
+- **Timers and alarms**: `portal.start_timer`, `portal.set_alarm` (HH:MM), `portal.list_timers`, `portal.cancel_timers` persist across restarts.
+- **Weather**: Open-Meteo local temperature and conditions (display-only).
+- **PortalAni**: When `portal.anilist_*` are listed, queries/updates AniList via PortalAni (`lists`, `airing`, `search`, `update`).
+- **Portal Apps**: Runs HTML/CSS/JS WebView mini-apps in App Mode (`portal.app_guide`, `portal.app_run`, `portal.app_install`, `portal.app_list`, `portal.app_remove`, `portal.app_logs`); call `portal.app_guide` first.
 
 ## Controls
 
-- Tap robot to cheer; hold robot to talk; tap bubble to skip/close; tap empty space to cycle themes; tap HISTORY to replay; long-press anywhere for Settings.
+- Tap robot to cheer; hold to talk; tap Call/Apps icons on robot frame; tap empty space for theme; long-press for Settings.
 
 ## Recovery and limits
 
