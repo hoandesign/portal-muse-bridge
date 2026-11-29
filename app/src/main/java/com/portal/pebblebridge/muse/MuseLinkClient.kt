@@ -337,7 +337,7 @@ class MuseLinkClient(
     // Like the SDK's service.py: always the pairing's noise_host (or the default),
     // never vm_ws_url, whose per-VM hostname does not resolve.
     val host = BridgeRepository.config.value.museNoiseHost.ifBlank { DEFAULT_NOISE_HOST }
-    val wsUrl = "wss://$host/v1/noise?vm_id=${java.net.URLEncoder.encode(vm.vmId, "UTF-8")}"
+    val wsUrl = "wss://$host/v1/noise?vm_id=${java.net.URLEncoder.encode(vm.vmId, "UTF-8")}&app_id=hatch-web"
 
     Log.i(TAG, "Connecting WebSocket to $wsUrl")
     val req = Request.Builder()
@@ -819,8 +819,6 @@ class MuseLinkClient(
       if (body != null && extraHeaders.none { it.key.equals("Content-Type", ignoreCase = true) }) {
         add(NoiseHeader("Content-Type", "application/json"))
       }
-      add(NoiseHeader("x-request-id", UUID.randomUUID().toString()))
-      add(NoiseHeader("x-app-id", APP_ID))
       addAll(extraHeaders)
     }
     val request = PendingRequest()
@@ -888,10 +886,7 @@ class MuseLinkClient(
   ): Result<NoiseStreamHandle> {
     val ws = activeWebSocket ?: return Result.failure(IOException("Not connected to Muse"))
     val transport = noiseTransport ?: return Result.failure(IOException("Noise transport not ready"))
-    val headers = listOf(
-      NoiseHeader("x-request-id", UUID.randomUUID().toString()),
-      NoiseHeader("x-app-id", APP_ID),
-    ) + extraHeaders
+    val headers = extraHeaders
 
     val streamId = synchronized(sendLock) {
       if (ws !== activeWebSocket || transport !== noiseTransport) {
