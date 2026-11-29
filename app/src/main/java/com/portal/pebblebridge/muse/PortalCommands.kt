@@ -39,6 +39,7 @@ object PortalCommands {
   fun init(context: Context) {
     appContext = context.applicationContext
     PortalAniClient.init(context)
+    com.portal.pebblebridge.apps.MiniAppManager.init(context)
   }
 
   private fun ok(result: String) = JSONObject().put("result", result)
@@ -143,6 +144,132 @@ object PortalCommands {
       } else {
         ok("No active call on the Portal.")
       }
+    },
+    PortalCommand(
+      "portal.app_guide",
+      "Use BEFORE building a Portal mini-app to learn the Portal screen size (1280x800), HTML/CSS/JS WebView runtime rules, and window.PortalBridge JavaScript API.",
+    ) { _ ->
+      JSONObject()
+        .put("screen", "1280x800 landscape touchscreen (Meta Portal, Android 9 WebView)")
+        .put("max_html_bytes", com.portal.pebblebridge.apps.MiniAppStore.MAX_HTML_BYTES)
+        .put("max_apps", com.portal.pebblebridge.apps.MiniAppStore.MAX_APPS)
+        .put("js_bridge", JSONObject()
+          .put("window.PortalBridge.saveState(jsonString)", "Persist up to 64 KB of JSON state for this app")
+          .put("window.PortalBridge.loadState()", "Returns saved JSON string or empty string")
+          .put("window.PortalBridge.log(message)", "Write a debug line readable via portal.app_logs")
+          .put("window.PortalBridge.sendToMuse(text)", "Send a chat message back to Muse")
+          .put("window.PortalBridge.celebrate()", "Trigger the Portal robot celebration")
+          .put("window.PortalBridge.closeApp()", "Exit back to the Portal Apps launcher"))
+        .put("tips", "Write a self-contained single HTML document with inline CSS/JS, dark-friendly high-contrast UI, large touch targets (>=56px), and no external CDN dependencies unless necessary.")
+    },
+    PortalCommand(
+      "portal.app_run",
+      "Run a Portal mini-app full-screen on the Portal. Either pass an already-installed 'id', OR pass 'id' + 'name' + self-contained 'html' (HTML/CSS/JS) to preview or install+run it immediately.",
+      required = listOf(CommandParam("id", "string", "Short lowercase app id, e.g. 'pomodoro' or 'crypto-desk'.")),
+      optional = listOf(
+        CommandParam("name", "string", "Display name shown in the Portal Apps launcher."),
+        CommandParam("html", "string", "Self-contained HTML/CSS/JS document (omit to launch an already-installed app)."),
+        CommandParam("install", "boolean", "If true and html is provided, also save the app to the Portal Apps launcher. Default false."),
+        CommandParam("description", "string", "Short 1-line description for the launcher card."),
+        CommandParam("icon", "string", "Single emoji icon for the launcher card, e.g. '🍅'."),
+      ),
+    ) { p ->
+      if (com.portal.pebblebridge.call.LiveCallManager.isCallActive()) {
+        throw CommandError("Cannot run a mini-app while a Live Call is active")
+      }
+      val id = p.optString("id").trim()
+      val html = p.optString("html")
+      if (html.isBlank()) {
+        val res = com.portal.pebblebridge.apps.MiniAppManager.launchInstalled(id)
+        val meta = res.getOrElse { throw CommandError(it.message ?: "Failed to launch app") }
+        ok("Launched installed app '${meta.name}' (${meta.id}) on the Portal.")
+      } else {
+        val res = com.portal.pebblebridge.apps.MiniAppManager.runInline(
+          id = id,
+          name = p.optString("name", id),
+          html = html,
+          install = p.optBoolean("install", false),
+          description = p.optString("description", ""),
+          icon = p.optString("icon", "✨"),
+        )
+        val cleanId = res.getOrElse { throw CommandError(it.message ?: "Failed to run app") }
+        ok("Running app '$cleanId' on the Portal.")
+      }
+    },
+    PortalCommand(
+      "portal.app_install",
+      "Install or update a self-contained HTML/CSS/JS mini-app in the Portal Apps launcher so the user can open it anytime from App Mode.",
+      required = listOf(
+        CommandParam("id", "string", "Short lowercase app id, e.g. 'pomodoro'."),
+        CommandParam("name", "string", "Display name for the launcher card."),
+        CommandParam("html", "string", "Self-contained HTML/CSS/JS document (max 160 KB)."),
+      ),
+      optional = listOf(
+        CommandParam("description", "string", "Short 1-line description for the launcher card."),
+        CommandParam("icon", "string", "Single emoji icon, e.g. '✨'."),
+        CommandParam("run", "boolean", "If true, launch the app immediately after installing. Default false."),
+      ),
+    ) { p ->
+      val store = com.portal.pebblebridge.apps.MiniAppStore.get()
+        ?: throw CommandError("App store not ready")
+      val meta = runCatching {
+        store.install(
+          id = p.optString("id"),
+          name = p.optString("name"),
+          html = p.optString("html"),
+          description = p.optString("description", ""),
+          icon = p.optString("icon", "✨"),
+          source = "muse",
+        )
+      }.getOrElse { throw CommandError(it.message ?: "Failed to install app") }
+      val launched = if (p.optBoolean("run", false) && !com.portal.pebblebridge.call.LiveCallManager.isCallActive()) {
+        com.portal.pebblebridge.apps.MiniAppManager.launchInstalled(meta.id).isSuccess
+      } else {
+        false
+      }
+      ok(
+        if (launched) "Installed and launched '${meta.name}' (${meta.id}) in Portal Apps."
+        else "Installed '${meta.name}' (${meta.id}) in Portal Apps.",
+      )
+    },
+    PortalCommand(
+      "portal.app_list",
+      "List all mini-apps installed on the Portal and which app (if any) is currently running.",
+    ) { _ ->
+      val store = com.portal.pebblebridge.apps.MiniAppStore.get()
+      val items = JSONArray()
+      store?.list()?.forEach { m ->
+        items.put(JSONObject()
+          .put("id", m.id)
+          .put("name", m.name)
+          .put("description", m.description)
+          .put("icon", m.icon)
+          .put("source", m.source)
+          .put("size_bytes", m.sizeBytes))
+      }
+      val running = com.portal.pebblebridge.apps.MiniAppManager.state.value.runningApp
+      JSONObject()
+        .put("result", "${items.length()} apps installed.")
+        .put("running_app", running?.id ?: JSONObject.NULL)
+        .put("apps", items)
+    },
+    PortalCommand(
+      "portal.app_remove",
+      "Uninstall a mini-app from the Portal Apps launcher by its id.",
+      required = listOf(CommandParam("id", "string", "The app id to remove.")),
+    ) { p ->
+      val id = p.optString("id").trim()
+      val removed = com.portal.pebblebridge.apps.MiniAppManager.removeApp(id)
+      ok(if (removed) "Removed app '$id'." else "App '$id' was not found.")
+    },
+    PortalCommand(
+      "portal.app_logs",
+      "Read recent console.log / error lines from the currently running or last-run Portal mini-app to debug issues.",
+    ) { _ ->
+      val lines = com.portal.pebblebridge.apps.MiniAppManager.getLogs()
+      JSONObject()
+        .put("result", "${lines.size} log lines.")
+        .put("logs", JSONArray(lines))
     },
     PortalCommand(
       "portal.anilist_lists",

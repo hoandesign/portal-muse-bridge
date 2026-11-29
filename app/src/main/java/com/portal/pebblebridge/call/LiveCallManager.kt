@@ -152,6 +152,7 @@ object LiveCallManager {
         },
       )
       activeVoice = call
+      com.portal.pebblebridge.apps.MiniAppManager.closeRunningApp("live_call")
       com.portal.pebblebridge.muse.Speaker.stop()
       _state.value = LiveCallUiState(
         mode = LiveCallMode.VOICE,
@@ -234,6 +235,7 @@ object LiveCallManager {
       )
       activeVideo = call
       val surface = pendingSurface
+      com.portal.pebblebridge.apps.MiniAppManager.closeRunningApp("live_call")
       com.portal.pebblebridge.muse.Speaker.stop()
       MuseLinkClient.chatEventListener = { e -> handleChatEventForVideo(e) }
       _state.value = LiveCallUiState(
