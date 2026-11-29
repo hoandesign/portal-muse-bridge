@@ -786,22 +786,26 @@ private fun PixelButton(label: String, onClick: () -> Unit) {
   }
 }
 
-/** 12x12 classic retro phone handset pixel icon in the active 4-shade GB palette. */
+/** 16x16 curved retro phone handset pixel icon in the active 4-shade GB palette. */
 @Composable
 private fun PixelPhoneIcon(modifier: Modifier, color: Color = GB.Darkest) {
   val rows = listOf(
-    "..XXX.......",
-    ".XXXXX......",
-    ".XXXXX......",
-    ".XXX........",
-    ".XXXX.......",
-    "..XXXX......",
-    "...XXXX.....",
-    "....XXXX....",
-    ".....XXXX...",
-    "......XXXXXX",
-    ".......XXXXX",
-    "........XXX.",
+    "..XXX...........",
+    ".XXXXX..........",
+    "XXXXXX..........",
+    "XXXXXX..........",
+    "XXXXXX..........",
+    "XXXXXX..........",
+    ".XXXX...........",
+    ".XXXX...........",
+    "..XXX...........",
+    "..XXXX..........",
+    "...XXX.....XXX..",
+    "....XXXX..XXXXXX",
+    "....XXXXXXXXXXXX",
+    "......XXXXXXXXXX",
+    ".......XXXXXXXX.",
+    ".........XXXXXX.",
   )
   PixelGlyph(rows, color, modifier)
 }
