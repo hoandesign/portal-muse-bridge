@@ -335,7 +335,7 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
       }
     }
     Row(
-      modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 40.dp),
+      modifier = Modifier.align(Alignment.TopEnd).padding(top = 36.dp, end = 40.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text("TAP: THEME   HOLD: SETTINGS", fontFamily = PixelFont, fontSize = 9.sp, color = GB.Dark)
