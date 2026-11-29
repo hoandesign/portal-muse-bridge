@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Live Voice & Video Calls with Muse:**
+  - Start **CALL** (Voice) or **VIDEO** (Video) directly from the Home screen bottom bar or **Settings → Status**.
+  - **Voice Call** (`/voice/realtime`): 2-way PCM16LE 24 kHz audio with hardware AEC/NS, turn-based **You / Muse** live transcript, mute, barge-in (**Interrupt**), and automatic hang-up on goodbye (`session_control: stop`).
+  - **Video Call** (`/voice/calls/media-endpoint` + `/voice/calls/join`): pure-Kotlin ICE-lite (UDP/TCP), STUN, SRTP (`AES_CM_128_HMAC_SHA1_80`), Concentus Opus 48 kHz mono, and hardware `MediaCodec` H.264 decoding in a split-screen UI (rounded video card on the left, live transcript on the right via `/chat/subscribe`).
+  - Automatically routes into your saved **Side Chat** (`museSessionId`) when configured, keeps the screen awake, suppresses Android TTS during calls, and registers `portal.end_call` so Muse can end calls on request.
+- **Gadget API (`#515`):** migrated control stream to `POST /api/gadget/control` on `NoiseServiceType.GADGET` (`6`) and Noise WebSocket URL to `app_id=hatch-web`.
+- **Zalo Bot bridge:** long-polling `getUpdates` → Muse → `sendMessage` integration configurable in **Settings → Muse**.
+- **Token refresh reliability & CI:** fixed `HTTP 401 session_invalid` / `429` refresh storms (`RefreshGate`), and added GitHub Actions CI publishing signed rolling `dev-latest` debug APKs.
 - **Muse now uses the Portal's commands.** The Portal registers with the identity Meta's SDK uses (`linux` platform and model) and the display name **Portal**, so "my Portal" maps to it. Verified: Muse set an alarm and a timer on the Portal.
 - **Timers and alarms survive restarts** (saved to `files/timers.json`).
 - **A ringing timer interrupts** whatever is playing instead of waiting in the queue.

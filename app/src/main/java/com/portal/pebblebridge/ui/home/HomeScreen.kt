@@ -291,9 +291,44 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
     Row(
       modifier = Modifier.align(Alignment.BottomEnd).padding(end = 40.dp, bottom = 6.dp),
       verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Text("TAP: THEME   HOLD: SETTINGS", fontFamily = PixelFont, fontSize = 9.sp, color = GB.Dark)
-      Spacer(Modifier.width(20.dp))
+      Spacer(Modifier.width(8.dp))
+      PixelFrame(
+        modifier = Modifier.combinedClickableNoRipple {
+          com.portal.pebblebridge.call.LiveCallManager.startVoiceCall(context)
+        },
+        fill = GB.Light,
+        outer = GB.Dark,
+        inner = GB.Dark,
+        border = 3.dp,
+      ) {
+        Text(
+          "CALL",
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+          fontFamily = PixelFont,
+          fontSize = 10.sp,
+          color = GB.Darkest,
+        )
+      }
+      PixelFrame(
+        modifier = Modifier.combinedClickableNoRipple {
+          com.portal.pebblebridge.call.LiveCallManager.startVideoCall(context)
+        },
+        fill = Color.Transparent,
+        outer = GB.Dark,
+        inner = GB.Dark,
+        border = 3.dp,
+      ) {
+        Text(
+          "VIDEO",
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+          fontFamily = PixelFont,
+          fontSize = 10.sp,
+          color = GB.Light,
+        )
+      }
       val unseen = History.unseen(history)
       PixelFrame(
         modifier = Modifier.combinedClickableNoRipple { showHistory = true },

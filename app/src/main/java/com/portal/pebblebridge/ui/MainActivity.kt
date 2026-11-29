@@ -108,19 +108,19 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       var showSettings by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-      if (!showSettings) {
-        com.portal.pebblebridge.ui.home.HomeScreen(onOpenSettings = { showSettings = true })
-        return@setContent
-      }
-      androidx.activity.compose.BackHandler { showSettings = false }
       MaterialTheme(colorScheme = darkColorScheme(background = Color(0xFF121214), surface = Color(0xFF1E1E24))) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-          BridgeScreen(
-            onBack = { showSettings = false },
-            onCopyUrl = { url ->
+        Box(modifier = Modifier.fillMaxSize()) {
+          if (!showSettings) {
+            com.portal.pebblebridge.ui.home.HomeScreen(onOpenSettings = { showSettings = true })
+          } else {
+            androidx.activity.compose.BackHandler { showSettings = false }
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+              BridgeScreen(
+                onBack = { showSettings = false },
+                onCopyUrl = { url ->
               val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
               clipboard.setPrimaryClip(ClipData.newPlainText("Webhook URL", url))
-              Toast.makeText(this, "Copied webhook URL", Toast.LENGTH_SHORT).show()
+              Toast.makeText(this@MainActivity, "Copied webhook URL", Toast.LENGTH_SHORT).show()
             },
             onSendTestNote = {
               val noteId = UUID.randomUUID().toString()
@@ -141,9 +141,12 @@ class MainActivity : ComponentActivity() {
                   BridgeRepository.updateNoteStatus(noteId, NoteStatus.FAILED, error = res.exceptionOrNull()?.message)
                 }
               }
-              Toast.makeText(this, "Dispatched test note", Toast.LENGTH_SHORT).show()
+              Toast.makeText(this@MainActivity, "Dispatched test note", Toast.LENGTH_SHORT).show()
             }
           )
+        }
+          }
+          LiveCallOverlay()
         }
       }
     }
@@ -376,6 +379,27 @@ fun BridgeScreen(
               fontSize = 12.sp,
               color = Color(0xFFA1A1AA)
             )
+            val canCall = museLinkState == com.portal.pebblebridge.model.LinkState.CONNECTED_ONLINE
+            val callContext = androidx.compose.ui.platform.LocalContext.current
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            ) {
+              Button(
+                onClick = { com.portal.pebblebridge.call.LiveCallManager.startVoiceCall(callContext) },
+                enabled = canCall,
+                modifier = Modifier.weight(1f),
+              ) {
+                Text("Voice Call", fontSize = 12.sp)
+              }
+              OutlinedButton(
+                onClick = { com.portal.pebblebridge.call.LiveCallManager.startVideoCall(callContext) },
+                enabled = canCall,
+                modifier = Modifier.weight(1f),
+              ) {
+                Text("Video Call", fontSize = 12.sp)
+              }
+            }
           }
         }
 

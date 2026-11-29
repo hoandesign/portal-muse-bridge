@@ -133,6 +133,18 @@ object PortalCommands {
       ok("The robot is celebrating.")
     },
     PortalCommand(
+      "portal.end_call",
+      "Use when the user says goodbye, asks to hang up, or wants to end the currently active live voice or video call on the Portal.",
+    ) { _ ->
+      val wasActive = com.portal.pebblebridge.call.LiveCallManager.isCallActive()
+      if (wasActive) {
+        com.portal.pebblebridge.call.LiveCallManager.endCall()
+        ok("Ended the active call on the Portal.")
+      } else {
+        ok("No active call on the Portal.")
+      }
+    },
+    PortalCommand(
       "portal.anilist_lists",
       "Use when asked about the user's anime lists on AniList or Portal Ani (what anime they are watching, planning to watch, completed, paused, or dropped).",
       optional = listOf(

@@ -143,6 +143,7 @@ class BridgeService : Service() {
 
   override fun onDestroy() {
     unregisterNetworkCallback()
+    com.portal.pebblebridge.call.LiveCallManager.endCall()
     zaloBotClient?.stop()
     zaloBotClient = null
     museLinkClient?.stop()

@@ -46,6 +46,8 @@ class MuseLinkClient(
   companion object {
     private const val TAG = "MuseLinkClient"
     private const val DEFAULT_NOISE_HOST = "hatch.metaaivm.com"
+    const val CONTROL_PATH = "/api/gadget/control"
+    const val CONTROL_SERVICE = NoiseServiceType.GADGET
     private const val APP_ID = "musegadget"
     private const val BODY_CHUNK = 16 * 1024
     private const val ANSWER_SETTLE_MS = 3_000L
@@ -54,6 +56,9 @@ class MuseLinkClient(
 
     @Volatile
     var activeInstance: MuseLinkClient? = null
+
+    @Volatile
+    var chatEventListener: ((ChatEvent) -> Unit)? = null
 
     val sharedClient: OkHttpClient = OkHttpClient.Builder()
       .connectTimeout(15, TimeUnit.SECONDS)
@@ -90,6 +95,8 @@ class MuseLinkClient(
   private var subscribeLines = LineBuffer()
   /** Request streams waiting for their whole response (e.g. the /chat/stream acknowledgment). */
   private val pendingRequests = ConcurrentHashMap<Long, PendingRequest>()
+  /** Long-lived bidirectional streams (e.g., /voice/realtime). */
+  private val activeStreams = ConcurrentHashMap<Long, ActiveStream>()
   /** Encrypt-and-send must stay in nonce order, from any thread. */
   private val sendLock = Any()
   /** The questions whose answers we're collecting from /chat/subscribe. */
@@ -102,6 +109,19 @@ class MuseLinkClient(
     var status = 0
     val body = java.io.ByteArrayOutputStream()
     val done = CompletableDeferred<Unit>()
+  }
+
+  private class ActiveStream(
+    val onResponseStatus: (Int) -> Unit,
+    val onData: (ByteArray) -> Unit,
+    val onClosed: (String?) -> Unit,
+  )
+
+  /** Handle to a bidirectional Noise stream (e.g. `/voice/realtime`). */
+  interface NoiseStreamHandle {
+    val streamId: Long
+    fun sendBody(data: ByteArray, endBody: Boolean = false): Boolean
+    fun reset(reason: String = "closed")
   }
 
   private fun setLinkState(state: LinkState) {
@@ -168,6 +188,12 @@ class MuseLinkClient(
       val entry = iter.next()
       iter.remove()
       entry.value.done.completeExceptionally(IOException("Noise session closed"))
+    }
+    val streamIter = activeStreams.entries.iterator()
+    while (streamIter.hasNext()) {
+      val entry = streamIter.next()
+      streamIter.remove()
+      runCatching { entry.value.onClosed("Noise session closed") }
     }
   }
 
@@ -314,7 +340,7 @@ class MuseLinkClient(
     // Like the SDK's service.py: always the pairing's noise_host (or the default),
     // never vm_ws_url, whose per-VM hostname does not resolve.
     val host = BridgeRepository.config.value.museNoiseHost.ifBlank { DEFAULT_NOISE_HOST }
-    val wsUrl = "wss://$host/v1/noise?vm_id=${java.net.URLEncoder.encode(vm.vmId, "UTF-8")}"
+    val wsUrl = "wss://$host/v1/noise?vm_id=${java.net.URLEncoder.encode(vm.vmId, "UTF-8")}&app_id=hatch-web"
 
     Log.i(TAG, "Connecting WebSocket to $wsUrl")
     val req = Request.Builder()
@@ -419,7 +445,7 @@ class MuseLinkClient(
     val started = synchronized(sendLock) {
       if (ws !== activeWebSocket) return@synchronized false
       val transport = noiseTransport ?: return@synchronized false
-      val (streamId, frames) = transport.startStreamRequest("POST", "/link-control")
+      val (streamId, frames) = transport.startStreamRequest("POST", CONTROL_PATH, service = CONTROL_SERVICE)
       controlStreamId = streamId
       controlDecoder = ControlDecoder()
       for (frame in frames) {
@@ -447,7 +473,7 @@ class MuseLinkClient(
     }
     Log.i(
       TAG,
-      "Sent link.register as $currentNodeId (${DeviceGuide.DISPLAY_NAME}, family=${DeviceGuide.DEVICE_FAMILY}, model=${DeviceGuide.MODEL_ID}) with ${commands.length()} commands"
+      "Sent link.register on $CONTROL_PATH (service=$CONTROL_SERVICE) as $currentNodeId (${DeviceGuide.DISPLAY_NAME}, family=${DeviceGuide.DEVICE_FAMILY}, model=${DeviceGuide.MODEL_ID}) with ${commands.length()} commands"
     )
     openSubscribe(ws)
     return true
@@ -466,7 +492,7 @@ class MuseLinkClient(
       val sid = controlStreamId
       if (sid <= 0L) return ControlSendResult.NOT_CONNECTED
       return try {
-        transport.encryptBodyChunk(sid, prefixed).forEach { ws.send(it.toByteString()) }
+        transport.encryptBodyChunk(sid, prefixed, service = CONTROL_SERVICE).forEach { ws.send(it.toByteString()) }
         ControlSendResult.SENT
       } catch (e: Exception) {
         Log.e(TAG, "Failed to encrypt/send control message", e)
@@ -531,7 +557,10 @@ class MuseLinkClient(
         when (frame.streamId) {
           controlStreamId -> activeWebSocket?.close(1000, "control stream reset")
           subscribeStreamId -> subscribeOpen = false
-          else -> pendingRequests.remove(frame.streamId)?.done?.completeExceptionally(IOException("stream reset: ${p.reason}"))
+          else -> {
+            pendingRequests.remove(frame.streamId)?.done?.completeExceptionally(IOException("stream reset: ${p.reason}"))
+            activeStreams.remove(frame.streamId)?.let { s -> runCatching { s.onClosed("stream reset: ${p.reason}") } }
+          }
         }
         return
       }
@@ -540,7 +569,7 @@ class MuseLinkClient(
     when (frame.streamId) {
       controlStreamId -> {
         if (frame.payload is ServiceFramePayload.Resp && status !in 200..299) {
-          Log.w(TAG, "/link-control refused: HTTP $status")
+          Log.w(TAG, "$CONTROL_PATH refused: HTTP $status")
           activeWebSocket?.close(1000, "control stream refused: HTTP $status")
           return
         }
@@ -554,10 +583,10 @@ class MuseLinkClient(
         for (m in messages) {
           if (!handleControl(m)) return
         }
-        // Upstream #470: end_body on /link-control's Response or BodyChunk means the VM closed the
+        // Upstream #470: end_body on control stream's Response or BodyChunk means the VM closed the
         // control channel and this device is no longer registered; close so the loop reconnects.
         if (ended) {
-          Log.i(TAG, "/link-control stream ended by VM; reconnecting")
+          Log.i(TAG, "$CONTROL_PATH stream ended by VM; reconnecting")
           activeWebSocket?.close(1000, "control stream ended")
         }
       }
@@ -574,7 +603,12 @@ class MuseLinkClient(
               return@forEach
             }
             Log.v(TAG, "event ${e.event}")
-            if (e.event == "client.invoke") clientInvoke(e) else router.add(e)
+            if (e.event == "client.invoke") {
+              clientInvoke(e)
+            } else {
+              router.add(e)
+              runCatching { chatEventListener?.invoke(e) }
+            }
           }
         } catch (e: Exception) {
           Log.w(TAG, "bad chat event stream", e)
@@ -582,12 +616,24 @@ class MuseLinkClient(
         }
         if (ended) subscribeOpen = false
       }
-      else -> pendingRequests[frame.streamId]?.let { r ->
-        if (status != 0) r.status = status
-        r.body.write(data)
-        if (ended) {
-          pendingRequests.remove(frame.streamId)
-          r.done.complete(Unit)
+      else -> {
+        val stream = activeStreams[frame.streamId]
+        if (stream != null) {
+          if (status != 0) runCatching { stream.onResponseStatus(status) }
+          if (data.isNotEmpty()) runCatching { stream.onData(data) }
+          if (ended) {
+            activeStreams.remove(frame.streamId)
+            runCatching { stream.onClosed(null) }
+          }
+          return
+        }
+        pendingRequests[frame.streamId]?.let { r ->
+          if (status != 0) r.status = status
+          r.body.write(data)
+          if (ended) {
+            pendingRequests.remove(frame.streamId)
+            r.done.complete(Unit)
+          }
         }
       }
     }
@@ -762,4 +808,152 @@ class MuseLinkClient(
     sessionId: String = "",
     onAnswer: ((AnswerUpdate) -> Unit)? = null,
   ): Result<String> = ask(message, null, sessionId, onAnswer)
+
+  /**
+   * Sends a single request/response HTTP call over the Noise session (e.g., `/voice/calls/media-endpoint`,
+   * `/voice/calls/join`, `/voice/end-call`) and returns `(httpStatus, responseBodyUtf8)`.
+   */
+  suspend fun requestJson(
+    verb: String,
+    path: String,
+    body: ByteArray? = null,
+    extraHeaders: List<NoiseHeader> = emptyList(),
+    service: Int = NoiseServiceType.DAEMON,
+    timeoutMs: Long = 30_000L,
+  ): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+    val ws = activeWebSocket ?: return@withContext Result.failure(IOException("Not connected to Muse"))
+    val transport = noiseTransport ?: return@withContext Result.failure(IOException("Noise transport not ready"))
+    val headers = buildList {
+      if (body != null && extraHeaders.none { it.key.equals("Content-Type", ignoreCase = true) }) {
+        add(NoiseHeader("Content-Type", "application/json"))
+      }
+      addAll(extraHeaders)
+    }
+    val request = PendingRequest()
+    val sid = synchronized(sendLock) {
+      if (ws !== activeWebSocket || transport !== noiseTransport) {
+        return@withContext Result.failure(IOException("Noise session changed"))
+      }
+      val hasBody = body != null && body.isNotEmpty()
+      val (sid, frames) = transport.startStreamRequest(
+        method = verb,
+        path = path,
+        headers = headers,
+        service = service,
+        body = ByteArray(0),
+        endBody = !hasBody,
+      )
+      pendingRequests[sid] = request
+      if (!frames.all { ws.send(it.toByteString()) }) {
+        pendingRequests.remove(sid)
+        return@withContext Result.failure(IOException("WebSocket send failed for $verb $path"))
+      }
+      if (hasBody && body != null) {
+        var start = 0
+        do {
+          val end = minOf(body.size, start + BODY_CHUNK)
+          val ok = transport.encryptBodyChunk(sid, body.copyOfRange(start, end), endBody = end == body.size, service = service)
+            .all { ws.send(it.toByteString()) }
+          if (!ok) {
+            pendingRequests.remove(sid)
+            return@withContext Result.failure(IOException("WebSocket send failed for $verb $path body"))
+          }
+          start = end
+        } while (start < body.size)
+      }
+      sid
+    }
+
+    val completed = try {
+      withTimeoutOrNull(timeoutMs) { request.done.await() }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      pendingRequests.remove(sid)
+      throw e
+    } catch (e: Exception) {
+      pendingRequests.remove(sid)
+      return@withContext Result.failure(e)
+    }
+    pendingRequests.remove(sid)
+    if (completed == null) {
+      return@withContext Result.failure(IOException("Noise request $verb $path timed out"))
+    }
+    Result.success(request.status to request.body.toString("UTF-8"))
+  }
+
+  /**
+   * Opens a long-lived bidirectional Noise stream (e.g., `POST /voice/realtime?call_id=...`).
+   */
+  fun openBidirectionalStream(
+    verb: String,
+    path: String,
+    extraHeaders: List<NoiseHeader> = emptyList(),
+    service: Int = NoiseServiceType.DAEMON,
+    onResponseStatus: (Int) -> Unit,
+    onData: (ByteArray) -> Unit,
+    onClosed: (String?) -> Unit,
+  ): Result<NoiseStreamHandle> {
+    val ws = activeWebSocket ?: return Result.failure(IOException("Not connected to Muse"))
+    val transport = noiseTransport ?: return Result.failure(IOException("Noise transport not ready"))
+    val headers = extraHeaders
+
+    val streamId = synchronized(sendLock) {
+      if (ws !== activeWebSocket || transport !== noiseTransport) {
+        return Result.failure(IOException("Noise session changed"))
+      }
+      val (sid, frames) = transport.startStreamRequest(
+        method = verb,
+        path = path,
+        headers = headers,
+        service = service,
+      )
+      activeStreams[sid] = ActiveStream(onResponseStatus, onData, onClosed)
+      if (!frames.all { ws.send(it.toByteString()) }) {
+        activeStreams.remove(sid)
+        return Result.failure(IOException("WebSocket send failed opening $verb $path"))
+      }
+      sid
+    }
+
+    val handle = object : NoiseStreamHandle {
+      override val streamId: Long = streamId
+
+      override fun sendBody(data: ByteArray, endBody: Boolean): Boolean {
+        synchronized(sendLock) {
+          if (ws !== activeWebSocket || transport !== noiseTransport) return false
+          return try {
+            if (data.isEmpty()) {
+              transport.encryptBodyChunk(streamId, ByteArray(0), endBody = endBody, service = service)
+                .all { ws.send(it.toByteString()) }
+            } else {
+              var start = 0
+              do {
+                val end = minOf(data.size, start + BODY_CHUNK)
+                val isLast = endBody && end == data.size
+                val ok = transport.encryptBodyChunk(streamId, data.copyOfRange(start, end), endBody = isLast, service = service)
+                  .all { ws.send(it.toByteString()) }
+                if (!ok) return false
+                start = end
+              } while (start < data.size)
+              true
+            }
+          } catch (e: Exception) {
+            Log.w(TAG, "sendBody failed on stream $streamId", e)
+            false
+          }
+        }
+      }
+
+      override fun reset(reason: String) {
+        activeStreams.remove(streamId)
+        synchronized(sendLock) {
+          if (ws !== activeWebSocket || transport !== noiseTransport) return
+          runCatching {
+            transport.encryptReset(streamId, code = 0, reason = reason, service = service)
+              .forEach { ws.send(it.toByteString()) }
+          }
+        }
+      }
+    }
+    return Result.success(handle)
+  }
 }

@@ -13,9 +13,11 @@ coroutines = "1.10.2"
 archCoreTesting = "2.2.0"
 robolectric = "4.14.1"
 bouncycastle = "1.78.1"
+concentus = "1.0.2"
 
 [libraries]
 bouncycastle = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
+concentus = { group = "io.github.jaredmdobson", name = "concentus", version.ref = "concentus" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }

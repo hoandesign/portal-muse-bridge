@@ -17,10 +17,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 The reference is [facebookincubator/muse-gadget-sdk](https://github.com/facebookincubator/muse-gadget-sdk) `linux/src/musegadget`. Match it before inventing anything.
 
-- Connect the Noise link to `wss://<noise_host>/v1/noise?vm_id=…`, where `noise_host` comes from `provision_v2` (default `hatch.metaaivm.com`). **Never use `vm_ws_url`**: its per-VM hostname doesn't resolve.
+- Connect the Noise link to `wss://<noise_host>/v1/noise?vm_id=…&app_id=hatch-web`, where `noise_host` comes from `provision_v2` (default `hatch.metaaivm.com`). **Never use `vm_ws_url`**: its per-VM hostname doesn't resolve. `app_id=hatch-web` is required by Muse VM for Live Voice/Video calls; do **not** inject `x-app-id: musegadget` on `/voice/*` requests.
 - A 403 on the `/v1/noise` upgrade is normal for a few minutes after pairing or any app restart. It's not a code bug. If it never clears, the fix is a new SDK token and re-pairing.
 - Muse's answers come on `/chat/subscribe` (NDJSON events), not on the `/chat/stream` response (only an ack with `message_id`). `MuseTurn` matches answers to our message (port of hey-muse `turn.go`). Register the turn **before** sending; events can beat the ack. Subscribe with `{"session_id": …}` when notes go to a side chat: the default feed only has the main chat's messages (a side chat sends just `sessions.updated`).
-- Commands: announce them in `link.register` → `commands_v2` (SDK executor shape). They arrive as `link.invoke` on `/link-control` (length-prefixed) **or** `client.invoke` on `/chat/subscribe` (for turns this device started); answer both with `link.result`.
+- Commands: announce them in `link.register` → `commands_v2` (SDK executor shape) over the Gadget API control stream (`POST /api/gadget/control` on `NoiseServiceType.GADGET = 6`, upstream `#515`). They arrive as `link.invoke` on that control stream (length-prefixed) **or** `client.invoke` on `/chat/subscribe` (for turns this device started); answer both with `link.result`.
+- Live Video Call RTC (`call/rtc/RtcMediaSession.kt`): on Android API 28, use an unconnected `DatagramSocket()` with `DatagramPacket(data, size, addr, port)` (calling `DatagramSocket.connect()` fails on Portal), and render `MediaCodec` H.264 onto a `TextureView` for native rounded-corner clipping.
 - All encrypt-and-send goes through `sendLock`: the Noise nonce order must match the send order.
 - Never log decrypted BLE payloads: `provision_v2` carries access and refresh tokens.
 - App settings live in SharedPreferences and override `.env` (which is only a build-time default).
