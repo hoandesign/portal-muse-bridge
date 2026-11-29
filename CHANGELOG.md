@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Portal Apps (OS Launcher & Muse-built Mini-Apps):**
+  - Added bottom-left pixel **Call icon** (16×16 curved handset opening the **Voice / Video Call** picker) and bottom-right pixel **Apps icon** on the Home robot stage; moved the hint + **HISTORY** row to the top-right aligned with the robot stage (`36dp`).
+  - Added OS-style **Portal Apps** launcher (`MiniAppHostOverlay`, `MiniAppStore`, `MiniAppManager`) with adaptive grid, **Manage** mode (uninstall apps + view console **Logs**), and built-in Android 9–compatible **Pomodoro** and **Flip Clock** apps.
+  - Registered `portal.app_guide`, `portal.app_run`, `portal.app_install`, `portal.app_list`, `portal.app_remove`, and `portal.app_logs` so Muse can build, debug, and install custom HTML/CSS/JS apps with hardened per-app origin isolation and `window.PortalBridge`.
+- **Draggable Floating PiP for Live Calls:** tap **PiP** (or Back) during any Voice or Video Call to shrink it into a draggable floating thumbnail over Home or Portal Apps; Muse launching a mini-app during a call automatically minimizes the call into PiP.
 - **Live Voice & Video Calls with Muse:**
   - Start **CALL** (Voice) or **VIDEO** (Video) directly from the Home screen bottom bar or **Settings → Status**.
   - **Voice Call** (`/voice/realtime`): 2-way PCM16LE 24 kHz audio with hardware AEC/NS, turn-based **You / Muse** live transcript, mute, barge-in (**Interrupt**), and automatic hang-up on goodbye (`session_control: stop`).
