@@ -95,6 +95,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.okhttp)
   implementation(libs.bouncycastle)
+  implementation(libs.concentus)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.coroutines.android)
 

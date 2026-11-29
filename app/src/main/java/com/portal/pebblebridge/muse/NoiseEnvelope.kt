@@ -550,6 +550,15 @@ class NoiseFrameDecoder(
   }
 }
 
+object NoiseServiceType {
+  const val DAEMON = 0
+  const val SENTINEL = 1
+  const val VAULT = 2
+  const val AUTHD = 3
+  /** The VM's Gadget API surface for device credentials (upstream #515). */
+  const val GADGET = 6
+}
+
 class NoiseTransport(
   private val sendCipher: CipherState,
   private val recvCipher: CipherState,
@@ -585,25 +594,44 @@ class NoiseTransport(
     method: String,
     path: String,
     headers: List<NoiseHeader> = emptyList(),
+    service: Int = NoiseServiceType.DAEMON,
+    body: ByteArray = ByteArray(0),
+    endBody: Boolean = false,
   ): Pair<Long, List<ByteArray>> {
     val streamId = nextStreamId.getAndIncrement()
     val appReq = ApplicationRequest(
       verb = method,
       path = path,
       headers = headers,
-      body = ByteArray(0),
-      endBody = false,
+      body = body,
+      endBody = endBody,
     )
     val serviceFrame = ServiceFrame(streamId, ServiceFramePayload.Req(appReq))
-    val serviceReq = ServiceRequest(0, serviceFrame.encode())
+    val serviceReq = ServiceRequest(service, serviceFrame.encode())
     val frames = encodeFrames(serviceReq.encode())
     return Pair(streamId, frames)
   }
 
-  fun encryptBodyChunk(streamId: Long, data: ByteArray, endBody: Boolean = false): List<ByteArray> {
+  fun encryptBodyChunk(
+    streamId: Long,
+    data: ByteArray,
+    endBody: Boolean = false,
+    service: Int = NoiseServiceType.DAEMON,
+  ): List<ByteArray> {
     val bodyChunk = BodyChunk(data, endBody)
     val serviceFrame = ServiceFrame(streamId, ServiceFramePayload.Chunk(bodyChunk))
-    val serviceReq = ServiceRequest(0, serviceFrame.encode())
+    val serviceReq = ServiceRequest(service, serviceFrame.encode())
+    return encodeFrames(serviceReq.encode())
+  }
+
+  fun encryptReset(
+    streamId: Long,
+    code: Int = 0,
+    reason: String = "",
+    service: Int = NoiseServiceType.DAEMON,
+  ): List<ByteArray> {
+    val serviceFrame = ServiceFrame(streamId, ServiceFramePayload.Reset(code, reason))
+    val serviceReq = ServiceRequest(service, serviceFrame.encode())
     return encodeFrames(serviceReq.encode())
   }
 
