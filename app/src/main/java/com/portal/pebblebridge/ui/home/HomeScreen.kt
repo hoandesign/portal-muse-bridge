@@ -270,7 +270,7 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
         PixelFrame(
           modifier = Modifier
             .align(Alignment.BottomStart)
-            .size(54.dp)
+            .size(58.dp)
             .semantics {
               contentDescription = "Call Muse"
               role = androidx.compose.ui.semantics.Role.Button
@@ -278,11 +278,11 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
             .combinedClickableNoRipple { showCallPicker = true },
           fill = GB.Light,
           outer = GB.Darkest,
-          inner = GB.Dark,
+          inner = GB.Lightest,
           border = 3.dp,
         ) {
           Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            PixelPhoneIcon(Modifier.size(26.dp))
+            PixelPhoneIcon(Modifier.size(28.dp))
           }
         }
 
@@ -290,7 +290,7 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
         PixelFrame(
           modifier = Modifier
             .align(Alignment.BottomEnd)
-            .size(54.dp)
+            .size(58.dp)
             .semantics {
               contentDescription = "Open Portal Apps"
               role = androidx.compose.ui.semantics.Role.Button
@@ -300,7 +300,7 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
             },
           fill = GB.Light,
           outer = GB.Darkest,
-          inner = GB.Dark,
+          inner = GB.Lightest,
           border = 3.dp,
         ) {
           Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -335,7 +335,7 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
       }
     }
     Row(
-      modifier = Modifier.align(Alignment.BottomEnd).padding(end = 40.dp, bottom = 6.dp),
+      modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 40.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text("TAP: THEME   HOLD: SETTINGS", fontFamily = PixelFont, fontSize = 9.sp, color = GB.Dark)
@@ -786,27 +786,69 @@ private fun PixelButton(label: String, onClick: () -> Unit) {
   }
 }
 
-/** 10x10 pixel-art phone handset icon in the active 4-shade GB palette. */
+/** 12x12 classic retro phone handset pixel icon in the active 4-shade GB palette. */
 @Composable
-private fun PixelPhoneIcon(modifier: Modifier) {
+private fun PixelPhoneIcon(modifier: Modifier, color: Color = GB.Darkest) {
   val rows = listOf(
-    "..XXX.....",
-    ".XXXX.....",
-    ".XXX......",
-    "..XX......",
-    "..XXX.....",
-    "...XXX....",
-    "....XXX...",
-    ".....XXXX.",
-    ".....XXXX.",
-    "......XXX.",
+    "..XXX.......",
+    ".XXXXX......",
+    ".XXXXX......",
+    ".XXX........",
+    ".XXXX.......",
+    "..XXXX......",
+    "...XXXX.....",
+    "....XXXX....",
+    ".....XXXX...",
+    "......XXXXXX",
+    ".......XXXXX",
+    "........XXX.",
   )
-  PixelGlyph(rows, GB.Darkest, modifier)
+  PixelGlyph(rows, color, modifier)
+}
+
+/** 12x12 pixel microphone icon for Voice Call option. */
+@Composable
+private fun PixelMicIcon(modifier: Modifier, color: Color = GB.Darkest) {
+  val rows = listOf(
+    "....XXXX....",
+    "...XXXXXX...",
+    "...XXXXXX...",
+    "...XXXXXX...",
+    "...XXXXXX...",
+    ".X..XXXX..X.",
+    ".X........X.",
+    "..XX....XX..",
+    "....XXXX....",
+    ".....XX.....",
+    ".....XX.....",
+    "...XXXXXX...",
+  )
+  PixelGlyph(rows, color, modifier)
+}
+
+/** 12x12 pixel video camera icon for Video Call option. */
+@Composable
+private fun PixelVideoIcon(modifier: Modifier, color: Color = GB.Lightest) {
+  val rows = listOf(
+    "............",
+    "............",
+    ".XXXXXXX..XX",
+    ".XXXXXXXXXXX",
+    ".XXXXXXXXXXX",
+    ".XXXXXXXXXXX",
+    ".XXXXXXXXXXX",
+    ".XXXXXXXXXXX",
+    ".XXXXXXXXXXX",
+    ".XXXXXXX..XX",
+    "............",
+    "............",
+  )
+  PixelGlyph(rows, color, modifier)
 }
 
 /** 10x10 pixel-art 2x2 app drawer grid icon in the active 4-shade GB palette. */
 @Composable
-private fun PixelAppsIcon(modifier: Modifier) {
+private fun PixelAppsIcon(modifier: Modifier, color: Color = GB.Darkest) {
   val rows = listOf(
     "XXXX..XXXX",
     "XXXX..XXXX",
@@ -819,7 +861,7 @@ private fun PixelAppsIcon(modifier: Modifier) {
     "XXXX..XXXX",
     "XXXX..XXXX",
   )
-  PixelGlyph(rows, GB.Darkest, modifier)
+  PixelGlyph(rows, color, modifier)
 }
 
 @Composable
@@ -853,67 +895,137 @@ private fun CallModePickerOverlay(
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .background(GB.Darkest.copy(alpha = 0.78f))
+      .background(GB.Darkest.copy(alpha = 0.82f))
       .combinedClickableNoRipple(onClick = onDismiss),
     contentAlignment = Alignment.Center,
   ) {
     PixelFrame(
       modifier = Modifier
-        .width(460.dp)
+        .width(580.dp)
         .combinedClickableNoRipple { /* absorb clicks inside card */ },
       fill = GB.Lightest,
       outer = GB.Darkest,
       inner = GB.Dark,
       border = 6.dp,
     ) {
-      Column(
-        modifier = Modifier.padding(28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-      ) {
-        Text("CALL MUSE", fontFamily = PixelFont, fontSize = 18.sp, color = GB.Darkest)
+      Column(modifier = Modifier.fillMaxWidth()) {
+        // Header strip
         Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(16.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(GB.Darkest)
+            .padding(horizontal = 28.dp, vertical = 18.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          PixelFrame(
-            modifier = Modifier
-              .weight(1f)
-              .combinedClickableNoRipple(onClick = onVoice),
-            fill = GB.Light,
-            outer = GB.Darkest,
-            inner = GB.Dark,
-            border = 4.dp,
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            Column(
-              modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp, horizontal = 12.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp),
+            PixelPhoneIcon(Modifier.size(22.dp), color = GB.Lightest)
+            Text("CALL MUSE", fontFamily = PixelFont, fontSize = 15.sp, color = GB.Lightest)
+          }
+          Text("CHOOSE MODE", fontFamily = PixelFont, fontSize = 10.sp, color = GB.Light)
+        }
+
+        // Body with generous spacing and balanced 2-column mode cards
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp, vertical = 28.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+          ) {
+            PixelFrame(
+              modifier = Modifier
+                .weight(1f)
+                .semantics {
+                  contentDescription = "Start Voice Call with Muse"
+                  role = androidx.compose.ui.semantics.Role.Button
+                }
+                .combinedClickableNoRipple(onClick = onVoice),
+              fill = GB.Light,
+              outer = GB.Darkest,
+              inner = GB.Lightest,
+              border = 4.dp,
             ) {
-              Text("VOICE", fontFamily = PixelFont, fontSize = 14.sp, color = GB.Darkest)
-              Text("Audio + Live Subtitles", fontFamily = TerminalFont, fontSize = 20.sp, color = GB.Dark)
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 20.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                PixelMicIcon(Modifier.size(36.dp), color = GB.Darkest)
+                Text("VOICE CALL", fontFamily = PixelFont, fontSize = 13.sp, color = GB.Darkest, maxLines = 1)
+                Text(
+                  "Audio & subtitles",
+                  fontFamily = TerminalFont,
+                  fontSize = 22.sp,
+                  color = GB.Dark,
+                  maxLines = 1,
+                )
+              }
+            }
+
+            PixelFrame(
+              modifier = Modifier
+                .weight(1f)
+                .semantics {
+                  contentDescription = "Start Video Call with Muse"
+                  role = androidx.compose.ui.semantics.Role.Button
+                }
+                .combinedClickableNoRipple(onClick = onVideo),
+              fill = GB.Dark,
+              outer = GB.Darkest,
+              inner = GB.Light,
+              border = 4.dp,
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 20.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                PixelVideoIcon(Modifier.size(36.dp), color = GB.Lightest)
+                Text("VIDEO CALL", fontFamily = PixelFont, fontSize = 13.sp, color = GB.Lightest, maxLines = 1)
+                Text(
+                  "Avatar & subtitles",
+                  fontFamily = TerminalFont,
+                  fontSize = 22.sp,
+                  color = GB.Light,
+                  maxLines = 1,
+                )
+              }
             }
           }
+
           PixelFrame(
             modifier = Modifier
-              .weight(1f)
-              .combinedClickableNoRipple(onClick = onVideo),
-            fill = GB.Dark,
+              .semantics {
+                contentDescription = "Cancel call picker"
+                role = androidx.compose.ui.semantics.Role.Button
+              }
+              .combinedClickableNoRipple(onClick = onDismiss),
+            fill = GB.Lightest,
             outer = GB.Darkest,
             inner = GB.Light,
-            border = 4.dp,
+            border = 3.dp,
           ) {
-            Column(
-              modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp, horizontal = 12.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Text("VIDEO", fontFamily = PixelFont, fontSize = 14.sp, color = GB.Lightest)
-              Text("Live Avatar + Subtitles", fontFamily = TerminalFont, fontSize = 20.sp, color = GB.Light)
-            }
+            Text(
+              "CANCEL",
+              modifier = Modifier.padding(horizontal = 28.dp, vertical = 14.dp),
+              fontFamily = PixelFont,
+              fontSize = 11.sp,
+              color = GB.Darkest,
+            )
           }
         }
-        PixelButton("CANCEL", onClick = onDismiss)
       }
     }
   }
