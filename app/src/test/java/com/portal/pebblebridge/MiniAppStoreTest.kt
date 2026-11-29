@@ -120,4 +120,24 @@ class MiniAppStoreTest {
     assertNull(MiniAppManager.state.value.runningApp)
     assertEquals("test_done", MiniAppManager.state.value.lastStoppedReason)
   }
+
+  @Test
+  fun deletedBuiltInAppIsNotResurrectedAndUninstalledSaveStateRejected() {
+    val dir = File(tmp.root, "builtin")
+    val store = MiniAppStore(dir)
+    store.ensureSeeded()
+    assertTrue(store.remove("pomodoro"))
+    assertNull(store.find("pomodoro"))
+
+    // Re-running ensureSeeded() after reload must NOT resurrect deleted built-in app
+    val reloaded = MiniAppStore(dir)
+    reloaded.ensureSeeded()
+    assertNull(reloaded.find("pomodoro"))
+    assertNotNull(reloaded.find("flip-clock"))
+
+    // Saving state for a non-installed preview app must throw
+    assertThrows(IllegalArgumentException::class.java) {
+      reloaded.saveState("preview-only", "{}")
+    }
+  }
 }

@@ -79,7 +79,7 @@ class MiniAppStore(private val rootDir: File) {
     synchronized(lock) {
       val hasManifest = manifestFile.exists()
       val existingPomodoro = _apps.value.firstOrNull { it.id == "pomodoro" }
-      if (!hasManifest || existingPomodoro?.source == "builtin") {
+      if (!hasManifest || (existingPomodoro?.source == "builtin" && htmlFile("pomodoro").takeIf { it.isFile }?.readText(Charsets.UTF_8) != BUILTIN_POMODORO_HTML)) {
         installLocked(
           id = "pomodoro",
           name = "Pomodoro",
@@ -90,7 +90,7 @@ class MiniAppStore(private val rootDir: File) {
         )
       }
       val existingClock = _apps.value.firstOrNull { it.id == "flip-clock" }
-      if (!hasManifest || existingClock?.source == "builtin") {
+      if (!hasManifest || (existingClock?.source == "builtin" && htmlFile("flip-clock").takeIf { it.isFile }?.readText(Charsets.UTF_8) != BUILTIN_FLIP_CLOCK_HTML)) {
         installLocked(
           id = "flip-clock",
           name = "Flip Clock",
@@ -189,6 +189,7 @@ class MiniAppStore(private val rootDir: File) {
     val bytes = stateJson.toByteArray(Charsets.UTF_8)
     require(bytes.size <= MAX_STATE_BYTES) { "app state exceeds ${MAX_STATE_BYTES / 1024} KB limit" }
     synchronized(lock) {
+      require(_apps.value.any { it.id == id }) { "app '$id' is not installed" }
       rootDir.mkdirs()
       writeAtomic(stateFile(id), bytes)
     }
@@ -268,18 +269,18 @@ private val BUILTIN_POMODORO_HTML = """
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
-  html, body { width: 100vw; height: 100vh; overflow: hidden; background: #0f1115; color: #f4f4f5; user-select: none; }
-  body { display: flex; align-items: center; justify-content: center; gap: clamp(24px, 5vw, 64px); padding: 64px 4vw 24px; }
-  .ring { position: relative; width: clamp(200px, 38vh, 320px); height: clamp(200px, 38vh, 320px); flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0f1115; color: #f4f4f5; user-select: none; }
+  body { display: flex; align-items: center; justify-content: center; padding: 64px 40px 24px; }
+  .ring { position: relative; width: 300px; height: 300px; max-width: 38vw; max-height: 60vh; flex-shrink: 0; display: flex; align-items: center; justify-content: center; margin-right: 48px; }
   svg { transform: rotate(-90deg); width: 100%; height: 100%; }
-  .time { position: absolute; font-size: clamp(40px, 8vh, 72px); font-weight: 700; letter-spacing: 2px; font-variant-numeric: tabular-nums; }
-  .panel { display: flex; flex-direction: column; gap: clamp(12px, 2.5vh, 22px); min-width: 0; }
-  .mode { font-size: clamp(16px, 2.6vh, 22px); color: #34d399; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; }
-  .btns, .pills { display: flex; flex-wrap: wrap; gap: 10px; }
-  button { font-size: clamp(15px, 2.4vh, 20px); font-weight: 600; padding: clamp(12px, 2vh, 16px) clamp(18px, 2.5vw, 28px); border-radius: 14px; border: 1px solid #27272a; background: #18181b; color: #f4f4f5; cursor: pointer; min-height: 48px; }
+  .time { position: absolute; font-size: 64px; font-weight: 700; letter-spacing: 2px; font-variant-numeric: tabular-nums; }
+  .panel { display: flex; flex-direction: column; min-width: 0; }
+  .mode { font-size: 20px; color: #34d399; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-bottom: 18px; }
+  .pills, .btns { display: flex; flex-wrap: wrap; margin-bottom: 16px; }
+  button { font-size: 18px; font-weight: 600; padding: 14px 24px; border-radius: 14px; border: 1px solid #27272a; background: #18181b; color: #f4f4f5; cursor: pointer; min-height: 48px; margin-right: 12px; margin-bottom: 10px; }
   button.primary { background: #10b981; color: #052e16; border-color: #10b981; }
   button:active { transform: scale(0.97); }
-  .pills button { padding: 10px 16px; font-size: clamp(13px, 2vh, 16px); }
+  .pills button { padding: 10px 16px; font-size: 15px; }
   .pills button.active { background: #27272a; border-color: #34d399; color: #34d399; }
 </style>
 </head>
@@ -322,6 +323,7 @@ private val BUILTIN_POMODORO_HTML = """
     render();
   }
   function toggle() {
+    if (!running && left <= 0) left = total;
     running = !running;
     if (running) {
       timer = setInterval(() => {
@@ -346,13 +348,13 @@ private val BUILTIN_FLIP_CLOCK_HTML = """
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
-  html, body { width: 100vw; height: 100vh; overflow: hidden; background: #09090b; color: #fafafa; user-select: none; }
-  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(16px, 4vh, 32px); padding: 64px 4vw 24px; }
-  .row { display: flex; gap: clamp(10px, 2vw, 24px); align-items: center; justify-content: center; width: 100%; }
-  .card { background: #18181b; border: 1px solid #27272a; border-radius: clamp(16px, 2.5vw, 28px); width: clamp(140px, 24vw, 270px); height: clamp(140px, 38vh, 270px); display: flex; align-items: center; justify-content: center; font-size: clamp(64px, 14vw, 156px); font-weight: 800; font-variant-numeric: tabular-nums; position: relative; box-shadow: 0 20px 50px rgba(0,0,0,0.6); }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #09090b; color: #fafafa; user-select: none; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 64px 32px 24px; }
+  .row { display: flex; align-items: center; justify-content: center; width: 100%; margin-bottom: 28px; }
+  .card { background: #18181b; border: 1px solid #27272a; border-radius: 24px; width: 24vw; max-width: 260px; height: 38vh; max-height: 260px; display: flex; align-items: center; justify-content: center; font-size: 13vw; font-weight: 800; font-variant-numeric: tabular-nums; position: relative; box-shadow: 0 20px 50px rgba(0,0,0,0.6); }
   .card::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 3px; background: #09090b; }
-  .colon { font-size: clamp(48px, 10vw, 110px); font-weight: 800; color: #52525b; }
-  .date { font-size: clamp(16px, 3vh, 28px); color: #a1a1aa; letter-spacing: 3px; text-transform: uppercase; font-weight: 600; text-align: center; }
+  .colon { font-size: 9vw; font-weight: 800; color: #52525b; margin: 0 14px; }
+  .date { font-size: 24px; color: #a1a1aa; letter-spacing: 3px; text-transform: uppercase; font-weight: 600; text-align: center; }
 </style>
 </head>
 <body>

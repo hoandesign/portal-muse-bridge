@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -280,7 +281,7 @@ private fun AppTileCard(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .height(204.dp)
+      .heightIn(min = 204.dp)
       .clip(cardShape)
       .background(Color(0xFF18181B))
       .border(1.dp, if (manageMode) Color(0x66FBBF24) else Color(0xFF27272A), cardShape)
@@ -372,7 +373,6 @@ private class PortalWebBridge(private val appId: String) {
   private val lastSendMs = java.util.concurrent.atomic.AtomicLong(0L)
 
   fun dispose() {
-    kotlinx.coroutines.CoroutineScope::class // keep import clean
     scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
   }
 
@@ -399,12 +399,15 @@ private class PortalWebBridge(private val appId: String) {
   fun sendToMuse(text: String?): Boolean {
     val clean = text?.trim()?.take(MAX_CHAT_CHARS) ?: return false
     if (clean.isEmpty()) return false
+    val client = MuseLinkClient.activeInstance ?: return false
     val now = System.currentTimeMillis()
     val prev = lastSendMs.get()
     if (now - prev < SEND_COOLDOWN_MS || !lastSendMs.compareAndSet(prev, now)) return false
-    val client = MuseLinkClient.activeInstance ?: return false
     val session = BridgeRepository.config.value.museSessionId
-    scope.launch { client.sendChat(clean, session) }
+    scope.launch {
+      runCatching { client.sendChat(clean, session) }
+        .onFailure { MiniAppManager.appendLog("ERROR", "sendToMuse failed: ${it.message}") }
+    }
     return true
   }
 
@@ -412,6 +415,33 @@ private class PortalWebBridge(private val appId: String) {
   fun closeApp() {
     MiniAppManager.closeRunningApp("app_requested", returnToLauncher = true)
   }
+}
+
+private fun isBlockedMiniAppRequest(uri: android.net.Uri?): Boolean {
+  if (uri == null) return true
+  val scheme = uri.scheme?.lowercase() ?: return true
+  if (scheme == "about" || scheme == "data" || scheme == "blob") return false
+  if (scheme != "https" && scheme != "http") return true
+  val host = uri.host?.lowercase() ?: return true
+  if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host == "0.0.0.0") return true
+  if (host.endsWith(".local") || host.endsWith(".internal")) return true
+  if (host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) return true
+  if (host.startsWith("172.")) {
+    val second = host.split('.').getOrNull(1)?.toIntOrNull()
+    if (second != null && second in 16..31) return true
+  }
+  if (host.startsWith("100.")) {
+    val second = host.split('.').getOrNull(1)?.toIntOrNull()
+    if (second != null && second in 64..127) return true
+  }
+  return false
+}
+
+private fun appOriginHost(appId: String): String {
+  val digest = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(appId.toByteArray(Charsets.UTF_8))
+  val hex = digest.take(8).joinToString("") { "%02x".format(it) }
+  return "app-$hex.portal-app.local"
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -428,27 +458,22 @@ private fun MiniAppRuntimeView(app: RunningMiniApp) {
     MiniAppManager.closeRunningApp("back_pressed", returnToLauncher = true)
   }
 
-  val appHost = remember(app.id) { "${app.id.replace('_', '-')}.portal-app.local" }
+  val appHost = remember(app.id) { appOriginHost(app.id) }
   val baseUrl = remember(appHost) { "https://$appHost/" }
   val bridge = remember(app.launchToken) { PortalWebBridge(app.id) }
-  var webViewRef by remember(app.launchToken) { mutableStateOf<WebView?>(null) }
 
   DisposableEffect(app.launchToken) {
-    onDispose {
-      bridge.dispose()
-      webViewRef?.apply {
-        stopLoading()
-        removeJavascriptInterface("PortalBridge")
-        destroy()
-      }
-      webViewRef = null
-    }
+    onDispose { bridge.dispose() }
   }
 
   Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
     AndroidView(
       factory = { ctx ->
         WebView(ctx).apply {
+          layoutParams = android.view.ViewGroup.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+          )
           setBackgroundColor(android.graphics.Color.BLACK)
           settings.apply {
             javaScriptEnabled = true
@@ -479,15 +504,43 @@ private fun MiniAppRuntimeView(app: RunningMiniApp) {
           webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
               val uri = request?.url ?: return true
-              val scheme = uri.scheme?.lowercase()
-              val host = uri.host?.lowercase()
-              val allowed = (scheme == "https" && host == appHost) || uri.toString() == "about:blank"
-              return !allowed
+              return uri.toString() != "about:blank"
+            }
+
+            override fun shouldInterceptRequest(
+              view: WebView?,
+              request: WebResourceRequest?,
+            ): android.webkit.WebResourceResponse? {
+              val uri = request?.url
+              if (uri != null && uri.scheme?.lowercase() == "https" && uri.host?.lowercase() == appHost) {
+                return null
+              }
+              if (isBlockedMiniAppRequest(uri)) {
+                return android.webkit.WebResourceResponse(
+                  "text/plain",
+                  "UTF-8",
+                  403,
+                  "Forbidden",
+                  emptyMap(),
+                  java.io.ByteArrayInputStream(ByteArray(0)),
+                )
+              }
+              return null
             }
           }
           loadDataWithBaseURL(baseUrl, app.html, "text/html", "UTF-8", null)
-          webViewRef = this
         }
+      },
+      onRelease = { wv ->
+        bridge.dispose()
+        wv.stopLoading()
+        wv.webChromeClient = null
+        wv.webViewClient = WebViewClient()
+        wv.removeJavascriptInterface("PortalBridge")
+        wv.loadUrl("about:blank")
+        wv.clearHistory()
+        wv.removeAllViews()
+        wv.destroy()
       },
       modifier = Modifier.fillMaxSize(),
     )
@@ -509,7 +562,11 @@ private fun MiniAppRuntimeView(app: RunningMiniApp) {
         color = Color(0xFFD4D4D8),
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 8.dp, end = 4.dp),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+          .padding(start = 8.dp, end = 4.dp)
+          .widthIn(max = 180.dp),
       )
       TextButton(
         onClick = { MiniAppManager.closeRunningApp("user_launcher", returnToLauncher = true) },

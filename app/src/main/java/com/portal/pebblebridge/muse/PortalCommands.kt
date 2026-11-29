@@ -170,9 +170,9 @@ object PortalCommands {
           .put("window.PortalBridge.closeApp()", "Exit back to the Portal Apps launcher"))
         .put(
           "tips",
-          "Include <meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>. " +
-            "Design for the exact ${cssW}x${cssH} CSS viewport with fluid 100vw/100vh/clamp() sizing, overflow:hidden, " +
-            "at least 64px top padding so the floating top-right Apps/Home pill never overlaps controls, dark-friendly high-contrast UI, and >=56px touch targets.",
+          "Include <meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'> and html,body{width:100%;height:100%;overflow:hidden}. " +
+            "Design for the exact ${cssW}x${cssH} CSS viewport. Meta Portal runs Android 9 WebView (older Chromium): avoid CSS clamp() and flexbox gap (use margin + %/vw/vh/max-width instead). " +
+            "Keep >=64px top padding so the floating top-right Apps/Home pill never overlaps controls, use dark-friendly high-contrast UI, and >=56px touch targets.",
         )
     },
     PortalCommand(
@@ -235,14 +235,19 @@ object PortalCommands {
           source = "muse",
         )
       }.getOrElse { throw CommandError(it.message ?: "Failed to install app") }
-      val launched = if (p.optBoolean("run", false) && !com.portal.pebblebridge.call.LiveCallManager.isCallActive()) {
+      val wantRun = p.optBoolean("run", false)
+      val callActive = com.portal.pebblebridge.call.LiveCallManager.isCallActive()
+      val launched = if (wantRun && !callActive) {
         com.portal.pebblebridge.apps.MiniAppManager.launchInstalled(meta.id).isSuccess
       } else {
         false
       }
       ok(
-        if (launched) "Installed and launched '${meta.name}' (${meta.id}) in Portal Apps."
-        else "Installed '${meta.name}' (${meta.id}) in Portal Apps.",
+        when {
+          launched -> "Installed and launched '${meta.name}' (${meta.id}) in Portal Apps."
+          wantRun && callActive -> "Installed '${meta.name}' (${meta.id}) in Portal Apps (launch skipped while Live Call is active)."
+          else -> "Installed '${meta.name}' (${meta.id}) in Portal Apps."
+        },
       )
     },
     PortalCommand(
