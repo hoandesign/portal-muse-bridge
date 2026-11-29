@@ -73,7 +73,7 @@ object LiveCallManager {
       val call = LiveVoiceCall(
         linkClient = client,
         deviceId = BridgeRepository.nodeId.ifBlank { "homelink-e1890c" },
-        threadId = BridgeRepository.config.value.museSessionId.ifBlank { null },
+        threadId = null,
         onSubtitleDelta = { delta ->
           _state.update { it.copy(subtitle = (it.subtitle + delta).takeLast(1200)) }
         },
@@ -152,7 +152,7 @@ object LiveCallManager {
       val call = LiveVideoCall(
         linkClient = client,
         deviceId = BridgeRepository.nodeId.ifBlank { "homelink-e1890c" },
-        threadId = BridgeRepository.config.value.museSessionId.ifBlank { null },
+        threadId = null,
         onStateChanged = { msg ->
           _state.update {
             it.copy(

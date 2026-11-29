@@ -196,10 +196,17 @@ class LiveVideoCall(
 
   private fun extractResult(response: Pair<Int, String>, what: String): JSONObject {
     val (status, body) = response
-    if (status !in 200..299) throw IOException("$what failed (HTTP $status)")
+    val detail = body.trim().take(240)
+    if (status !in 200..299) {
+      Log.w(TAG, "$what failed (HTTP $status): $detail")
+      throw IOException("$what failed (HTTP $status)${if (detail.isNotEmpty()) ": $detail" else ""}")
+    }
     val root = runCatching { JSONObject(body) }.getOrNull()
       ?: throw IOException("$what returned invalid JSON")
-    if (!root.optBoolean("ok", false)) throw IOException("$what rejected (ok=false)")
+    if (!root.optBoolean("ok", false)) {
+      Log.w(TAG, "$what rejected (ok=false): $detail")
+      throw IOException("$what rejected (ok=false)${if (detail.isNotEmpty()) ": $detail" else ""}")
+    }
     return root.optJSONObject("result") ?: throw IOException("$what missing result")
   }
 

@@ -127,19 +127,48 @@ class LiveVoiceCall(
     return try {
       onStateChanged("Connecting to Muse voice…")
       val encodedCallId = URLEncoder.encode(callId, "UTF-8")
+      val refusedStatus = java.util.concurrent.atomic.AtomicInteger(0)
+      val refusedBody = StringBuilder()
       val handle = linkClient.openBidirectionalStream(
         verb = "POST",
         path = "/voice/realtime?call_id=$encodedCallId",
         extraHeaders = listOf(NoiseHeader("Content-Type", "application/x-ndjson; charset=utf-8")),
         onResponseStatus = { status ->
-          if (status !in 200..299) {
-            ready.completeExceptionally(IOException("/voice/realtime refused: HTTP $status"))
+          if (status !in 200..299 && refusedStatus.compareAndSet(0, status)) {
+            scope.launch(Dispatchers.IO) {
+              delay(400L)
+              if (!ready.isCompleted) {
+                val detail = synchronized(refusedBody) { refusedBody.toString().trim() }
+                val msg = "/voice/realtime refused: HTTP $status" + if (detail.isNotEmpty()) ": $detail" else ""
+                Log.w(TAG, msg)
+                ready.completeExceptionally(IOException(msg))
+              }
+            }
           }
         },
-        onData = { chunk -> handleIncomingBytes(chunk) },
+        onData = { chunk ->
+          val errStatus = refusedStatus.get()
+          if (errStatus != 0) {
+            synchronized(refusedBody) {
+              if (refusedBody.length < 240) {
+                refusedBody.append(String(chunk, Charsets.UTF_8).take(240 - refusedBody.length))
+              }
+            }
+          } else {
+            handleIncomingBytes(chunk)
+          }
+        },
         onClosed = { reason ->
+          val errStatus = refusedStatus.get()
           if (!ready.isCompleted) {
-            ready.completeExceptionally(IOException(reason ?: "Voice stream closed before readiness"))
+            val detail = synchronized(refusedBody) { refusedBody.toString().trim() }
+            val msg = if (errStatus != 0) {
+              "/voice/realtime refused: HTTP $errStatus" + if (detail.isNotEmpty()) ": $detail" else ""
+            } else {
+              reason ?: "Voice stream closed before readiness"
+            }
+            Log.w(TAG, msg)
+            ready.completeExceptionally(IOException(msg))
           }
           if (stopped.compareAndSet(false, true)) {
             scope.launch(Dispatchers.IO) { cleanup(reason ?: "remote_end") }
