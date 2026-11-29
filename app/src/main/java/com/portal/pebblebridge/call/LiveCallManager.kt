@@ -36,6 +36,7 @@ data class LiveCallUiState(
   val chatLabel: String = "Main Chat",
   val transcript: List<TranscriptTurn> = emptyList(),
   val muted: Boolean = false,
+  val minimized: Boolean = false,
   val videoWidth: Int = 0,
   val videoHeight: Int = 0,
   val startedAtMs: Long = 0L,
@@ -315,6 +316,20 @@ object LiveCallManager {
       activeVideo?.muted = next
     }
     _state.update { it.copy(muted = next) }
+  }
+
+  fun setMinimized(minimized: Boolean) {
+    _state.update { s ->
+      if (s.phase == LiveCallPhase.ACTIVE || s.phase == LiveCallPhase.CONNECTING) {
+        s.copy(minimized = minimized)
+      } else {
+        s
+      }
+    }
+  }
+
+  fun toggleMinimized() {
+    setMinimized(!_state.value.minimized)
   }
 
   fun interruptMuse() {

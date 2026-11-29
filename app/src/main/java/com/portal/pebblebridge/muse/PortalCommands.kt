@@ -188,7 +188,7 @@ object PortalCommands {
       ),
     ) { p ->
       if (com.portal.pebblebridge.call.LiveCallManager.isCallActive()) {
-        throw CommandError("Cannot run a mini-app while a Live Call is active")
+        com.portal.pebblebridge.call.LiveCallManager.setMinimized(true)
       }
       val id = p.optString("id").trim()
       val html = p.optString("html")
@@ -236,18 +236,17 @@ object PortalCommands {
         )
       }.getOrElse { throw CommandError(it.message ?: "Failed to install app") }
       val wantRun = p.optBoolean("run", false)
-      val callActive = com.portal.pebblebridge.call.LiveCallManager.isCallActive()
-      val launched = if (wantRun && !callActive) {
+      val launched = if (wantRun) {
+        if (com.portal.pebblebridge.call.LiveCallManager.isCallActive()) {
+          com.portal.pebblebridge.call.LiveCallManager.setMinimized(true)
+        }
         com.portal.pebblebridge.apps.MiniAppManager.launchInstalled(meta.id).isSuccess
       } else {
         false
       }
       ok(
-        when {
-          launched -> "Installed and launched '${meta.name}' (${meta.id}) in Portal Apps."
-          wantRun && callActive -> "Installed '${meta.name}' (${meta.id}) in Portal Apps (launch skipped while Live Call is active)."
-          else -> "Installed '${meta.name}' (${meta.id}) in Portal Apps."
-        },
+        if (launched) "Installed and launched '${meta.name}' (${meta.id}) in Portal Apps."
+        else "Installed '${meta.name}' (${meta.id}) in Portal Apps.",
       )
     },
     PortalCommand(

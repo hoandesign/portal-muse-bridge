@@ -7,10 +7,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -19,8 +22,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,36 +34,45 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.portal.pebblebridge.call.LiveCallManager
 import com.portal.pebblebridge.call.LiveCallMode
 import com.portal.pebblebridge.call.LiveCallPhase
+import com.portal.pebblebridge.call.LiveCallUiState
 import com.portal.pebblebridge.call.TranscriptSpeaker
 import com.portal.pebblebridge.call.TranscriptTurn
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 /**
- * Full-screen overlay for active Meta Muse Live Voice and Live Video calls on Meta Portal.
+ * Full-screen overlay (or draggable floating PiP thumbnail) for active Meta Muse Live Voice and Video calls.
  */
 @Composable
 fun LiveCallOverlay() {
@@ -73,13 +87,6 @@ fun LiveCallOverlay() {
     val prev = view.keepScreenOn
     view.keepScreenOn = true
     onDispose { view.keepScreenOn = prev }
-  }
-
-  // Prevent Back button from hiding an active call behind HomeScreen/BridgeScreen.
-  BackHandler(enabled = true) {
-    if (call.phase == LiveCallPhase.ERROR) {
-      LiveCallManager.dismissError()
-    }
   }
 
   var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -99,6 +106,21 @@ fun LiveCallOverlay() {
     }
   }
 
+  // Floating draggable Picture-in-Picture mode (lets user interact with Home / Mini-Apps underneath)
+  if (call.minimized && call.phase != LiveCallPhase.ERROR) {
+    FloatingCallPip(call = call, elapsedText = elapsedText)
+    return
+  }
+
+  // Back minimizes an active call to PiP, or dismisses an error.
+  BackHandler(enabled = true) {
+    if (call.phase == LiveCallPhase.ERROR) {
+      LiveCallManager.dismissError()
+    } else {
+      LiveCallManager.setMinimized(true)
+    }
+  }
+
   Box(
     modifier = Modifier
       .fillMaxSize()
@@ -114,7 +136,7 @@ fun LiveCallOverlay() {
         .fillMaxWidth()
         .align(Alignment.TopCenter)
         .background(Color(0x99000000))
-        .padding(horizontal = 24.dp, vertical = 14.dp),
+        .padding(horizontal = 24.dp, vertical = 10.dp),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -148,8 +170,25 @@ fun LiveCallOverlay() {
           Text("· ${call.statusText}", color = Color(0xFFD4D4D8), fontSize = 13.sp)
         }
       }
-      if (elapsedText.isNotEmpty()) {
-        Text(elapsedText, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        if (elapsedText.isNotEmpty()) {
+          Text(elapsedText, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (call.phase == LiveCallPhase.ACTIVE || call.phase == LiveCallPhase.CONNECTING) {
+          OutlinedButton(
+            onClick = { LiveCallManager.setMinimized(true) },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE4E4E7)),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier
+              .heightIn(min = 44.dp)
+              .semantics { contentDescription = "Minimize call to floating PiP" },
+          ) {
+            Text("PiP", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+          }
+        }
       }
     }
 
@@ -400,6 +439,218 @@ private fun TranscriptPanel(
               fontSize = 17.sp,
               lineHeight = 24.sp,
             )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun FloatingCallPip(
+  call: LiveCallUiState,
+  elapsedText: String,
+) {
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val density = LocalDensity.current
+    val isVideo = call.mode == LiveCallMode.VIDEO
+    val pipW = if (isVideo) 188.dp else 284.dp
+    val pipH = if (isVideo) 280.dp else 112.dp
+    val marginPx = with(density) { 16.dp.toPx() }
+    val maxX = (with(density) { maxWidth.toPx() } - with(density) { pipW.toPx() } - marginPx).coerceAtLeast(marginPx)
+    val maxY = (with(density) { maxHeight.toPx() } - with(density) { pipH.toPx() } - marginPx).coerceAtLeast(marginPx)
+
+    var offsetX by remember(isVideo) { mutableFloatStateOf(maxX) }
+    var offsetY by remember(isVideo) { mutableFloatStateOf(maxY) }
+    val cardShape = RoundedCornerShape(22.dp)
+
+    Box(
+      modifier = Modifier
+        .offset { IntOffset(offsetX.coerceIn(marginPx, maxX).roundToInt(), offsetY.coerceIn(marginPx, maxY).roundToInt()) }
+        .width(pipW)
+        .height(pipH)
+        .shadow(14.dp, cardShape)
+        .clip(cardShape)
+        .background(Color(0xF014151A))
+        .border(1.5.dp, if (call.muted) Color(0xFFFBBF24) else Color(0xFF34D399), cardShape)
+        .pointerInput(isVideo, maxX, maxY) {
+          detectDragGestures { change, dragAmount ->
+            change.consume()
+            offsetX = (offsetX + dragAmount.x).coerceIn(marginPx, maxX)
+            offsetY = (offsetY + dragAmount.y).coerceIn(marginPx, maxY)
+          }
+        },
+    ) {
+      if (isVideo) {
+        // Live H.264 thumbnail video (tapping expands to full screen)
+        AndroidView(
+          factory = { ctx ->
+            TextureView(ctx).apply {
+              var activeSurface: Surface? = null
+              surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                  activeSurface?.release()
+                  val s = Surface(st)
+                  activeSurface = s
+                  LiveCallManager.attachVideoSurface(s)
+                }
+                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                  LiveCallManager.detachVideoSurface()
+                  activeSurface?.release()
+                  activeSurface = null
+                  return true
+                }
+                override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+              }
+            }
+          },
+          modifier = Modifier
+            .fillMaxSize()
+            .clickable { LiveCallManager.setMinimized(false) },
+        )
+
+        // Top-left live badge + timer
+        Row(
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(8.dp)
+            .background(Color(0xAA000000), RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(7.dp)
+              .background(if (call.muted) Color(0xFFFBBF24) else Color(0xFF34D399), CircleShape),
+          )
+          Text(
+            text = elapsedText.ifBlank { "LIVE" },
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+
+        // Bottom mini-controls
+        Row(
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .background(Color(0xCC09090B))
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+          horizontalArrangement = Arrangement.SpaceEvenly,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          TextButton(
+            onClick = { LiveCallManager.toggleMute() },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier.heightIn(min = 42.dp),
+          ) {
+            Text(
+              if (call.muted) "Unmute" else "Mute",
+              color = if (call.muted) Color(0xFFFBBF24) else Color.White,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+          TextButton(
+            onClick = { LiveCallManager.setMinimized(false) },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier.heightIn(min = 42.dp),
+          ) {
+            Text("Full", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+          }
+          TextButton(
+            onClick = { LiveCallManager.endCall() },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier.heightIn(min = 42.dp),
+          ) {
+            Text("End", color = Color(0xFFF87171), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+          }
+        }
+      } else {
+        // Floating draggable Voice Call card
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .clickable { LiveCallManager.setMinimized(false) }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(9.dp)
+                  .background(if (call.muted) Color(0xFFFBBF24) else Color(0xFF34D399), CircleShape),
+              )
+              Text(
+                text = "Muse Voice",
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+            Text(
+              text = elapsedText.ifBlank { call.statusText },
+              color = Color(0xFFD4D4D8),
+              fontSize = 12.sp,
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+            )
+          }
+
+          val lastLine = call.transcript.lastOrNull()?.text.orEmpty()
+          if (lastLine.isNotBlank()) {
+            Text(
+              text = lastLine,
+              color = Color(0xFFA1A1AA),
+              fontSize = 12.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            TextButton(
+              onClick = { LiveCallManager.toggleMute() },
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+              modifier = Modifier.heightIn(min = 40.dp),
+            ) {
+              Text(
+                if (call.muted) "Unmute" else "Mute",
+                color = if (call.muted) Color(0xFFFBBF24) else Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+            TextButton(
+              onClick = { LiveCallManager.setMinimized(false) },
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+              modifier = Modifier.heightIn(min = 40.dp),
+            ) {
+              Text("Full", color = Color(0xFF93C5FD), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            TextButton(
+              onClick = { LiveCallManager.endCall() },
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+              modifier = Modifier.heightIn(min = 40.dp),
+            ) {
+              Text("End", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
           }
         }
       }
