@@ -60,6 +60,8 @@ android {
   lint {
     // Portal sideload target; Play Store is not the distribution channel.
     disable += "ExpiredTargetSdkVersion"
+    // Baseline pre-existing findings so CI hard-fails on any NEW lint errors.
+    baseline = file("lint-baseline.xml")
   }
 
   compileOptions {
