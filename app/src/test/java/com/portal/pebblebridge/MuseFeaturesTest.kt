@@ -372,7 +372,14 @@ class MuseFeaturesTest {
   @Test fun `speaker cleans markdown and detects Vietnamese`() {
     assertEquals("Hello world", Speaker.forSpeech("**Hello** [world](https://x.y)"))
     assertTrue(Speaker.looksVietnamese("nhắc mình mua sữa"))
+    assertTrue(Speaker.looksVietnamese("Xin chào, bạn khỏe không?"))
+    assertTrue(Speaker.looksVietnamese("Hà Nội đẹp quá"))
     assertFalse(Speaker.looksVietnamese("buy milk"))
+    assertFalse(Speaker.looksVietnamese("Let's meet at the café"))
+    assertFalse(Speaker.looksVietnamese("Update my résumé"))
+    assertFalse(Speaker.looksVietnamese("Bonjour, très bien"))
+    assertFalse(Speaker.looksVietnamese("¿Cómo estás?"))
+    assertFalse(Speaker.looksVietnamese("Ciao, è pronto"))
     assertEquals(2, Speaker.chunks("a".repeat(30) + ". " + "b".repeat(30), 40).size)
   }
 

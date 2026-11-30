@@ -59,6 +59,7 @@ class MuseTokenRefreshTest {
   @Before
   fun setUp() {
     BridgeRepository.resetForTesting()
+    BridgeRepository.updateConfig(BridgeConfig())
     RefreshGate.reset()
     RefreshGate.clockMs = { now }
     captured.clear()
@@ -136,5 +137,121 @@ class MuseTokenRefreshTest {
     RefreshGate.reset()
     assertEquals(0L, RefreshGate.tryAcquire())
     assertTrue("tryAcquire arms the gate", RefreshGate.tryAcquire() > 0)
+  }
+
+  @Test
+  fun refreshMergesOntoLatestConfigWithoutClobberingConcurrentSettingsEdit() = runTest {
+    val initial = config.copy(museSessionId = "old-session")
+    BridgeRepository.updateConfig(initial)
+    val http = OkHttpClient.Builder()
+      .addInterceptor(Interceptor { chain ->
+        // Simulate a Settings edit happening while the refresh HTTP request is in flight.
+        BridgeRepository.updateConfig(
+          BridgeRepository.config.value.copy(museSessionId = "new-session", museNoiseHost = "new-host.example")
+        )
+        Response.Builder()
+          .request(chain.request())
+          .protocol(Protocol.HTTP_1_1)
+          .code(200)
+          .message("OK")
+          .body("""{"access_token":"rotated-a","refresh_token":"rotated-r"}""".toResponseBody("application/json".toMediaType()))
+          .build()
+      })
+      .build()
+
+    val client = MuseDeliveryClient(linkClientProvider = { null }, httpClient = http)
+    assertTrue(client.refreshAccessToken(initial).isSuccess)
+    val saved = BridgeRepository.config.value
+    assertEquals("rotated-a", saved.museAccessToken)
+    assertEquals("rotated-r", saved.museRefreshToken)
+    assertEquals("new-session", saved.museSessionId)
+    assertEquals("new-host.example", saved.museNoiseHost)
+  }
+
+  @Test
+  fun refreshSkipsWriteWhenNewerPairingReplacedRefreshToken() = runTest {
+    BridgeRepository.updateConfig(config)
+    val http = OkHttpClient.Builder()
+      .addInterceptor(Interceptor { chain ->
+        // Simulate a fresh BLE provision_v2 arriving while the old refresh request is in flight.
+        BridgeRepository.updateConfig(
+          BridgeRepository.config.value.copy(
+            museAccessToken = "fresh-ble-access",
+            museRefreshToken = "hatch_refresh:fresh-ble-refresh",
+          )
+        )
+        Response.Builder()
+          .request(chain.request())
+          .protocol(Protocol.HTTP_1_1)
+          .code(200)
+          .message("OK")
+          .body("""{"access_token":"stale-rotated-a","refresh_token":"stale-rotated-r"}""".toResponseBody("application/json".toMediaType()))
+          .build()
+      })
+      .build()
+
+    val client = MuseDeliveryClient(linkClientProvider = { null }, httpClient = http)
+    val result = client.refreshAccessToken(config)
+    assertTrue(result.isSuccess)
+    assertEquals("fresh-ble-access", result.getOrNull())
+    val saved = BridgeRepository.config.value
+    assertEquals("fresh-ble-access", saved.museAccessToken)
+    assertEquals("hatch_refresh:fresh-ble-refresh", saved.museRefreshToken)
+  }
+
+  @Test
+  fun refreshDoesNotClobberFreshPairingWithBlankRefreshToken() = runTest {
+    BridgeRepository.updateConfig(config)
+    val http = OkHttpClient.Builder()
+      .addInterceptor(Interceptor { chain ->
+        BridgeRepository.updateConfig(
+          BridgeRepository.config.value.copy(
+            museAccessToken = "fresh-access-no-refresh",
+            museRefreshToken = "",
+          )
+        )
+        Response.Builder()
+          .request(chain.request())
+          .protocol(Protocol.HTTP_1_1)
+          .code(200)
+          .message("OK")
+          .body("""{"access_token":"stale-rotated-a","refresh_token":"stale-rotated-r"}""".toResponseBody("application/json".toMediaType()))
+          .build()
+      })
+      .build()
+
+    val client = MuseDeliveryClient(linkClientProvider = { null }, httpClient = http)
+    val result = client.refreshAccessToken(config)
+    assertEquals("fresh-access-no-refresh", result.getOrNull())
+    assertEquals("fresh-access-no-refresh", BridgeRepository.config.value.museAccessToken)
+    assertEquals("", BridgeRepository.config.value.museRefreshToken)
+  }
+
+  @Test
+  fun staleRefreshFailureDoesNotPoisonRefreshGateAfterNewPairing() = runTest {
+    BridgeRepository.updateConfig(config)
+    val http = OkHttpClient.Builder()
+      .addInterceptor(Interceptor { chain ->
+        // Fresh BLE provision_v2 arrives and resets RefreshGate while old refresh is in flight.
+        BridgeRepository.updateConfig(
+          BridgeRepository.config.value.copy(
+            museAccessToken = "fresh-ble-access",
+            museRefreshToken = "hatch_refresh:fresh-ble-refresh",
+          )
+        )
+        RefreshGate.reset()
+        Response.Builder()
+          .request(chain.request())
+          .protocol(Protocol.HTTP_1_1)
+          .code(401)
+          .message("Unauthorized")
+          .body("""{"type":"session_invalid"}""".toResponseBody("application/json".toMediaType()))
+          .build()
+      })
+      .build()
+
+    val client = MuseDeliveryClient(linkClientProvider = { null }, httpClient = http)
+    assertFalse(client.refreshAccessToken(config).isSuccess)
+    assertEquals(0L, RefreshGate.remainingMs())
   }
 }
