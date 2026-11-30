@@ -5,9 +5,11 @@ An Android app (Kotlin, Jetpack Compose) for a **Meta Portal 1st gen** (Android 
 ## Build and test
 
 ```bash
-./gradlew assembleDebug testDebugUnitTest
+./gradlew assembleDebug testDebugUnitTest lintDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+- Before pushing or opening a PR, follow the two-stage verification review workflow in [`.review-workflow/README.md`](.review-workflow/README.md) (Stage 1 deterministic gates including `PortalInvariantsTest` + `lintDebug`, then Stage 2 multi-role subagent review on `.review/<pr-id>/board.md`).
 
 - `local.properties` (with `sdk.dir`) is git-ignored. A fresh clone needs one.
 - `McpHttpServerTest` binds port **18787** on the host. An `adb forward tcp:18787 …` left running makes those tests talk to the real Portal and fail. Use another port for forwards.

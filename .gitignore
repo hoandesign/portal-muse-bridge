@@ -6,3 +6,4 @@ app/build/
 local.properties
 .env
 .DS_Store
+.review/
