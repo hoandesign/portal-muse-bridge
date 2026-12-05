@@ -26,7 +26,8 @@ The Portal pairs with the Muse app over Bluetooth exactly like an official commu
 ## 1. Build and install
 
 ```bash
-cp .env.example .env        # put your mgst_ token in MUSE_SDK_TOKEN
+cp .env.example .env                     # put your mgst_ token in MUSE_SDK_TOKEN
+bash scripts/build-wakeword-android.sh   # optional: builds libmuse_wakeword_jni.so (arm64-v8a + armeabi-v7a, needs Android NDK)
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.portal.pebblebridge/.ui.MainActivity
@@ -138,11 +139,13 @@ adb shell am start -n com.android.systemui/.Somnambulator
 Ideas and protocol details here come from [hey-muse](https://github.com/wobsoriano/hey-muse), which turns an Echo Show into a Muse voice gadget.
 
 - **Answers on screen.** After a ring note, the robot's bubble shows what Muse replied ("MUSE: …"). The app reads answers from Muse's `/chat/subscribe` stream; `/chat/stream` only acknowledges a message.
-- **Talk to Muse.** Hold the robot, speak, and let go. The Portal records 16 kHz WAV and sends it to Muse as a voice note, which Muse transcribes. The robot shows what Muse heard, then the answer. Grant the microphone once: `adb shell pm grant com.portal.pebblebridge android.permission.RECORD_AUDIO`.
+- **Talk to Muse (Hold-to-Talk & "Hey Muse" Wake Word).**
+  - **Hold-to-talk:** Hold the robot, speak, and let go. The Portal records 16 kHz WAV and sends it to Muse as a voice note. Grant the microphone once: `adb shell pm grant com.portal.pebblebridge android.permission.RECORD_AUDIO`.
+  - **"Hey Muse" wake word (opt-in, 100% on-device):** Enable in **Settings → Muse → Talk to Muse** (with **Low / Default / High** sensitivity). Runs Meta's official Apache-2.0 `hey_muse.pte` streaming MixedNet (23.5 KB int8) locally via JNI — zero audio leaves the Portal until "Hey Muse" is heard and speech follows within 2.5 s; captured WAV voice notes route straight to your configured Muse **side chat** (`museSessionId`). Automatically pauses during TTS playback, hold-to-talk, and Live Calls.
 - **Spoken answers.** Answers and messages are read aloud with Android text-to-speech, using the Portal's built-in voice (English, French, German, Italian, Spanish). It has no Vietnamese voice, so Vietnamese answers are shown on screen but not read aloud. **Settings → Muse** shows the voice engine's status.
-- **Auto play and History.** Finished answers, Muse's messages and timers play one after another (shown and spoken), so a new one never cuts off the last. Long answers flip through pages. Tap the bubble to skip. Everything is kept in **HISTORY** (bottom-right of the home screen, last 200, saved across restarts); tap an entry to play it again. Turn auto play off in **Settings → Muse** and answers wait in History with a "new" count.
+- **Auto play and History.** Finished answers, Muse's messages and timers play one after another (shown and spoken), so a new one never cuts off the last. Long answers flip through pages. Tap the bubble to skip. Everything is kept in **HISTORY** (top-right of the home screen, last 200, saved across restarts); tap an entry to play it again. Turn auto play off in **Settings → Muse** and answers wait in History with a "new" count.
 - **Several notes at once.** When notes queue up, Muse answers them together in one reply. The app shows that answer once and marks the earlier notes "answered with the next one".
-- **Live Voice & Video Calls (with Floating PiP).** Tap the **Call icon** (bottom-left of the robot frame on Home) to pick **VOICE CALL** or **VIDEO CALL** (or start them from **Settings → Status**):
+- **Live Voice & Video Calls (with Floating PiP).** Tap the **Call icon** (bottom-left of the robot frame on Home) to pick **VOICE CALL** or **VIDEO CALL** (or ask Muse via `portal.start_call`, or start from **Settings → Status**):
   - **Voice Call** streams 2-way PCM16LE 24 kHz audio over Noise (`/voice/realtime`) with separated **You / Muse** live transcript bubbles, **Mute**, **Interrupt** (barge-in), and automatic hang-up when you say goodbye.
   - **Video Call** uses a split-screen layout — Muse's hardware-decoded H.264 video in a rounded card on the left and the live transcript on the right — over ICE-lite (UDP/TCP), STUN, SRTP, and Opus 48 kHz mono (`/voice/calls/media-endpoint` + `/voice/calls/join`).
   - **Floating PiP:** Tap **PiP** (top-right of the call screen, or press Back) to shrink an active Voice or Video Call into a **draggable floating thumbnail** so you can keep talking while using Home or Portal Apps.
@@ -161,6 +164,8 @@ Ideas and protocol details here come from [hey-muse](https://github.com/wobsoria
 | `portal.set_volume` | Sets the Portal's volume (0–100) |
 | `portal.set_theme` | Switches the color theme |
 | `portal.celebrate` | Makes the robot jump and cheer |
+| `portal.screen_off` | Turns off the Portal display via `DevicePolicyManager.lockNow()` (enable once with `adb shell dpm set-active-admin com.portal.pebblebridge/.home.ScreenOffAdminReceiver`), or falls back to instant full-screen blackout + min brightness (tap to wake) |
+| `portal.start_call` | Starts a Live Voice (`voice`, default) or Live Video (`video`) call on the Portal, waking blackout and bringing the app to foreground |
 | `portal.end_call` | Ends the currently active Live Voice or Live Video call on the Portal (e.g. when you say goodbye) |
 | `portal.app_guide` | Returns the Portal's live viewport size, Android 9 WebView CSS tips, and `window.PortalBridge` JS API |
 | `portal.app_run`, `portal.app_install` | Runs or installs a self-contained HTML/CSS/JS mini-app in Portal Apps |
@@ -199,7 +204,7 @@ Set an **MCP token** in **Settings → ⚙ Connection** to require `Authorizatio
 - `apps/`: File-backed `MiniAppStore` (up to 24 apps, 160 KB HTML / 64 KB state) and `MiniAppManager` for Muse-built HTML/CSS/JS mini-apps.
 - `zalo/`: Zalo Bot Platform long-polling bridge (`getUpdates` → Muse → `sendMessage`).
 - `server/`: a small HTTP server for `/ingest`, MCP and `/health`.
-- `home/`: home-screen settings, Open-Meteo weather with IP location, month-grid math, and the screensaver (`HomeDreamService`, `ScreensaverGuard`).
+- `home/` & `app/src/main/cpp/`: home-screen settings, Open-Meteo weather with IP location, month-grid math, `ScreenController` / `ScreenOffAdminReceiver`, screensaver (`HomeDreamService`, `ScreensaverGuard`), and on-device "Hey Muse" wake word (`WakeWordEngine`, `WakeWordStateMachine`, Meta's `hey_muse.pte` + JNI bridge).
 - `ui/`: `LiveCallOverlay` (full-screen Voice/Video + draggable floating PiP), `MiniAppHostOverlay` (OS Launcher + hardened WebView host), `ui/home/` (pixel UI with `PixelRobot`, `HomeScreen`, `Pixel.kt`), and `ui/settings/`.
 
 The protocol follows Meta's [muse-gadget-sdk](https://github.com/facebookincubator/muse-gadget-sdk) (Apache-2.0). If you have a Raspberry Pi, that SDK's `linux/examples/pebble_ring_bridge.py` is the officially supported way to do the same thing.

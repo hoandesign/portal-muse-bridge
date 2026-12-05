@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **On-device "Hey Muse" wake word (hands-free):**
+  - Runs Meta's official Apache-2.0 `hey_muse.pte` (23.5 KB streaming int8 MixedNet) locally on Android (`arm64-v8a` + `armeabi-v7a`) via ExecuTorch + ESP-NN + TFLite Microfrontend (`scripts/build-wakeword-android.sh`, `wakeword_jni.c`).
+  - Opt-in toggle and **Low / Default / High** sensitivity selector in **Settings → Muse → Talk to Muse** (`WakeWordEngine`, `WakeWordStateMachine`). Zero audio leaves the Portal until "Hey Muse" is heard and speech follows within 2.5 s; captured 16 kHz WAV voice notes route directly to your configured Muse **side chat** (`museSessionId`).
+  - Includes 500 ms pre-roll, 300 ms ack-chime blanking, 900 ms trailing-silence endpointing, TTS + 400 ms post-TTS suppression, tap-to-cancel hands-free robot bubble, and synchronous Android 9 mic handoff with hold-to-talk and Live Voice/Video Calls.
+- **New Muse Portal commands — `portal.start_call` & `portal.screen_off`:**
+  - `portal.start_call` (`mode`: `"voice"` | `"video"`, default `"voice"`): wakes the Portal, brings the app to foreground, and starts a Live Voice or Live Video call with Muse.
+  - `portal.screen_off`: physically turns off the Portal display via `DevicePolicyManager.lockNow()` when Device Admin is enabled (`adb shell dpm set-active-admin com.portal.pebblebridge/.home.ScreenOffAdminReceiver`), or falls back to instant full-screen blackout + minimum brightness (tap/Back/timer/message/call wakes).
+- **Muse reliability & verification workflow:** hardened TTS Vietnamese language detection (`Speaker`), stale-pairing & `RefreshGate` guards (`MuseDeliveryClient`), `MuseLinkClient` `TurnRouter` / stream-ID / backoff lifecycle, and added deterministic Stage 1 gates (`PortalInvariantsTest` + hard-failing `lintDebug` with baseline) plus `.review-workflow/`.
 - **Portal Apps (OS Launcher & Muse-built Mini-Apps):**
   - Added bottom-left pixel **Call icon** (16×16 curved handset opening the **Voice / Video Call** picker) and bottom-right pixel **Apps icon** on the Home robot stage; moved the hint + **HISTORY** row to the top-right aligned with the robot stage (`36dp`).
   - Added OS-style **Portal Apps** launcher (`MiniAppHostOverlay`, `MiniAppStore`, `MiniAppManager`) with adaptive grid, **Manage** mode (uninstall apps + view console **Logs**), and built-in Android 9–compatible **Pomodoro** and **Flip Clock** apps.
