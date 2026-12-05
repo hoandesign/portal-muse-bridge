@@ -16,12 +16,17 @@ sealed class DeviceEvent {
   data class Ring(val label: String, val isAlarm: Boolean) : DeviceEvent()
   /** Muse asked the robot to celebrate. */
   object Celebrate : DeviceEvent()
+  /** Muse asked to turn off the Portal screen. */
+  data class ScreenOff(val hardwareLocked: Boolean) : DeviceEvent()
 }
 
 object DeviceEvents {
   private val _events = MutableSharedFlow<DeviceEvent>(extraBufferCapacity = 16)
   val events: SharedFlow<DeviceEvent> = _events.asSharedFlow()
-  fun emit(e: DeviceEvent) { _events.tryEmit(e) }
+  fun emit(e: DeviceEvent) {
+    if (e is DeviceEvent.Ring) ScreenController.wake()
+    _events.tryEmit(e)
+  }
 }
 
 data class PortalTimer(val id: String, val label: String, val endsAt: Long, val isAlarm: Boolean)

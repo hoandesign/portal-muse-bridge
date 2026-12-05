@@ -134,6 +134,7 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
     DeviceEvents.events.collect { e ->
       when (e) {
         is DeviceEvent.Ring, DeviceEvent.Celebrate -> celebrateKey++
+        is DeviceEvent.ScreenOff -> Unit
       }
     }
   }

@@ -73,6 +73,20 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".home.ScreenOffAdminReceiver"
+            android:description="@string/screen_off_admin_description"
+            android:exported="true"
+            android:label="Portal Screen Off"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin_screen_off" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>

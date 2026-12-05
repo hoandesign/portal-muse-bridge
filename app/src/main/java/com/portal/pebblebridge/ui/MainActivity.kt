@@ -14,6 +14,7 @@ import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -148,6 +149,46 @@ class MainActivity : ComponentActivity() {
           }
           MiniAppHostOverlay()
           LiveCallOverlay()
+          val isBlackout by com.portal.pebblebridge.home.ScreenController.isBlackout.collectAsState()
+          val callState by com.portal.pebblebridge.call.LiveCallManager.state.collectAsState()
+          androidx.compose.runtime.LaunchedEffect(callState.phase) {
+            if (callState.phase == com.portal.pebblebridge.call.LiveCallPhase.CONNECTING ||
+              callState.phase == com.portal.pebblebridge.call.LiveCallPhase.ACTIVE
+            ) {
+              com.portal.pebblebridge.home.ScreenController.wake()
+            }
+          }
+          androidx.compose.runtime.LaunchedEffect(Unit) {
+            com.portal.pebblebridge.home.DeviceEvents.events.collect { event ->
+              when (event) {
+                is com.portal.pebblebridge.home.DeviceEvent.Ring ->
+                  com.portal.pebblebridge.home.ScreenController.wake()
+                is com.portal.pebblebridge.home.DeviceEvent.ScreenOff ->
+                  window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else -> Unit
+              }
+            }
+          }
+          val composeView = androidx.compose.ui.platform.LocalView.current
+          androidx.compose.runtime.LaunchedEffect(isBlackout) {
+            if (isBlackout) composeView.keepScreenOn = false
+            applyScreenBlackout(isBlackout)
+          }
+          if (isBlackout) {
+            androidx.activity.compose.BackHandler {
+              com.portal.pebblebridge.home.ScreenController.wake()
+            }
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable(
+                  interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                  indication = null,
+                  onClick = { com.portal.pebblebridge.home.ScreenController.wake() },
+                ),
+            )
+          }
         }
       }
     }
@@ -159,15 +200,35 @@ class MainActivity : ComponentActivity() {
     applyDreamMode(intent)
   }
 
+  override fun onResume() {
+    super.onResume()
+    applyDreamMode(intent)
+  }
+
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) hideSystemBars()
   }
 
+  private fun applyScreenBlackout(blackout: Boolean) {
+    val attrs = window.attributes
+    if (blackout) {
+      window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      window.decorView.keepScreenOn = false
+      attrs.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF
+      window.attributes = attrs
+    } else {
+      attrs.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+      window.attributes = attrs
+      applyDreamMode(intent)
+    }
+  }
+
   /** As the screensaver, keep the screen on (if the user wants) instead of letting it sleep. */
   private fun applyDreamMode(intent: android.content.Intent?) {
     val dream = intent?.getBooleanExtra(EXTRA_DREAM_MODE, false) == true
-    if (dream && com.portal.pebblebridge.home.HomePrefs.settings.value.keepAwake) {
+    val blackout = com.portal.pebblebridge.home.ScreenController.isBlackout.value
+    if (dream && com.portal.pebblebridge.home.HomePrefs.settings.value.keepAwake && !blackout) {
       window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     } else {
       window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
