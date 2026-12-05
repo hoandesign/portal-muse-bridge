@@ -205,6 +205,14 @@ class MainActivity : ComponentActivity() {
     applyDreamMode(intent)
   }
 
+  @Deprecated("Deprecated in Java")
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode == 1001) {
+      com.portal.pebblebridge.home.WakeWordEngine.syncFromSettings()
+    }
+  }
+
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) hideSystemBars()

@@ -302,15 +302,49 @@ fun MuseSettingsPanel() {
       }
 
       SettingsCard("Talk to Muse") {
+        val wakeStatus by com.portal.pebblebridge.home.WakeWordEngine.status.collectAsState()
         ToggleRow("Hold the robot to talk", "Hold, speak, let go: your voice goes to Muse as a voice note", s.holdToTalk) { v ->
           HomePrefs.update { it.copy(holdToTalk = v) }
+        }
+        ToggleRow(
+          "\"Hey Muse\" wake word (hands-free)",
+          "100% on-device detection. Say \"Hey Muse\" then speak — sends your voice note directly to your configured Muse side chat.",
+          s.wakeWordEnabled,
+        ) { v ->
+          HomePrefs.update { it.copy(wakeWordEnabled = v) }
+          com.portal.pebblebridge.home.WakeWordEngine.syncFromSettings()
+        }
+        if (s.wakeWordEnabled) {
+          val wakeColor = when (wakeStatus) {
+            com.portal.pebblebridge.home.WakeWordEngine.Status.LISTENING,
+            com.portal.pebblebridge.home.WakeWordEngine.Status.ARMED,
+            com.portal.pebblebridge.home.WakeWordEngine.Status.CAPTURING -> Good
+            com.portal.pebblebridge.home.WakeWordEngine.Status.NO_PERMISSION,
+            com.portal.pebblebridge.home.WakeWordEngine.Status.UNAVAILABLE,
+            com.portal.pebblebridge.home.WakeWordEngine.Status.ERROR -> Bad
+            else -> Muted
+          }
+          Text("Wake word: ${wakeStatus.label}", fontSize = 12.sp, color = wakeColor)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.portal.pebblebridge.home.WakeWordSensitivity.entries.forEach { preset ->
+              val selected = s.wakeWordSensitivity == preset.nativeValue
+              FilterChip(
+                selected = selected,
+                onClick = {
+                  HomePrefs.update { it.copy(wakeWordSensitivity = preset.nativeValue) }
+                  com.portal.pebblebridge.home.WakeWordEngine.syncFromSettings()
+                },
+                label = { Text(preset.label) },
+              )
+            }
+          }
         }
         Text(
           if (micGranted) "Microphone: allowed" else "Microphone: not allowed. Restart the app to be asked, or run: adb shell pm grant com.portal.pebblebridge android.permission.RECORD_AUDIO",
           fontSize = 12.sp,
           color = if (micGranted) Good else Bad,
         )
-        Text("The Portal's mic switch must be on. Recordings are stored in your Muse chat.", fontSize = 12.sp, color = Muted)
+        Text("The Portal's mic switch must be on. Recordings are stored in your Muse side chat.", fontSize = 12.sp, color = Muted)
       }
     }
 

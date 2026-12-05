@@ -5,6 +5,7 @@ An Android app (Kotlin, Jetpack Compose) for a **Meta Portal 1st gen** (Android 
 ## Build and test
 
 ```bash
+bash scripts/build-wakeword-android.sh   # compiles libmuse_wakeword_jni.so (arm64-v8a + armeabi-v7a)
 ./gradlew assembleDebug testDebugUnitTest lintDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```

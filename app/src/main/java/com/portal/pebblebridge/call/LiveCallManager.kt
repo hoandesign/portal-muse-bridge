@@ -57,6 +57,7 @@ object LiveCallManager {
   private var startJob: Job? = null
   private var pendingSurface: Surface? = null
   private val lock = Any()
+  private val callSeq = java.util.concurrent.atomic.AtomicLong(0)
 
   private fun hasMicPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -115,9 +116,11 @@ object LiveCallManager {
       return
     }
     val (threadId, chatLabel) = configuredThreadId()
+    val micOwner = "live_call:${callSeq.incrementAndGet()}"
     synchronized(lock) {
       if (activeVoice != null || activeVideo != null) return
-      val call = LiveVoiceCall(
+      lateinit var call: LiveVoiceCall
+      call = LiveVoiceCall(
         linkClient = client,
         deviceId = BridgeRepository.nodeId.ifBlank { "homelink-e1890c" },
         threadId = threadId,
@@ -136,13 +139,14 @@ object LiveCallManager {
         },
         onEnded = { reason ->
           val wasActive = synchronized(lock) {
-            if (activeVoice != null) {
+            if (activeVoice === call) {
               activeVoice = null
               true
             } else {
               false
             }
           }
+          com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
           if (wasActive && !reason.startsWith("start_failed:")) {
             _state.value = LiveCallUiState(
               mode = LiveCallMode.NONE,
@@ -162,11 +166,18 @@ object LiveCallManager {
         chatLabel = chatLabel,
       )
       startJob = scope.launch {
-        val res = call.start(scope)
+        com.portal.pebblebridge.home.WakeWordEngine.acquireExternalMic(micOwner)
+        val res = try {
+          call.start(scope)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
+          throw e
+        }
         if (res.isFailure) {
           synchronized(lock) {
             if (activeVoice === call) activeVoice = null
           }
+          com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
           _state.value = LiveCallUiState(
             mode = LiveCallMode.VOICE,
             phase = LiveCallPhase.ERROR,
@@ -197,9 +208,11 @@ object LiveCallManager {
       return
     }
     val (threadId, chatLabel) = configuredThreadId()
+    val micOwner = "live_call:${callSeq.incrementAndGet()}"
     synchronized(lock) {
       if (activeVoice != null || activeVideo != null) return
-      val call = LiveVideoCall(
+      lateinit var call: LiveVideoCall
+      call = LiveVideoCall(
         linkClient = client,
         deviceId = BridgeRepository.nodeId.ifBlank { "homelink-e1890c" },
         threadId = threadId,
@@ -217,7 +230,7 @@ object LiveCallManager {
         },
         onEnded = { reason ->
           val wasActive = synchronized(lock) {
-            if (activeVideo != null) {
+            if (activeVideo === call) {
               activeVideo = null
               MuseLinkClient.chatEventListener = null
               true
@@ -225,6 +238,7 @@ object LiveCallManager {
               false
             }
           }
+          com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
           if (wasActive && !reason.startsWith("start_failed:")) {
             _state.value = LiveCallUiState(
               mode = LiveCallMode.NONE,
@@ -246,7 +260,13 @@ object LiveCallManager {
         chatLabel = chatLabel,
       )
       startJob = scope.launch {
-        val res = call.start(scope, surface)
+        com.portal.pebblebridge.home.WakeWordEngine.acquireExternalMic(micOwner)
+        val res = try {
+          call.start(scope, surface)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
+          throw e
+        }
         if (res.isFailure) {
           synchronized(lock) {
             if (activeVideo === call) {
@@ -254,6 +274,7 @@ object LiveCallManager {
               MuseLinkClient.chatEventListener = null
             }
           }
+          com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
           _state.value = LiveCallUiState(
             mode = LiveCallMode.VIDEO,
             phase = LiveCallPhase.ERROR,

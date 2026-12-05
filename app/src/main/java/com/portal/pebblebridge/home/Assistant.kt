@@ -33,7 +33,7 @@ object Assistant {
 
   sealed class State {
     object Idle : State()
-    data class Listening(val level: Float) : State()
+    data class Listening(val level: Float, val handsFree: Boolean = false) : State()
     data class Thinking(val heard: String) : State()
     data class Answer(val heard: String, val text: String, val done: Boolean) : State()
     data class Problem(val message: String) : State()
@@ -59,15 +59,21 @@ object Assistant {
       return fail("MUSE IS OFFLINE")
     }
     Speaker.stop()
+    WakeWordEngine.acquireExternalMic("ptt")
     val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
     val rec = try {
       @Suppress("MissingPermission")
       AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
         AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, SAMPLE_RATE))
     } catch (e: Exception) {
+      WakeWordEngine.releaseExternalMic("ptt")
       Log.w(TAG, "AudioRecord failed", e); return fail("MIC UNAVAILABLE")
     }
-    if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return fail("MIC UNAVAILABLE") }
+    if (rec.state != AudioRecord.STATE_INITIALIZED) {
+      rec.release()
+      WakeWordEngine.releaseExternalMic("ptt")
+      return fail("MIC UNAVAILABLE")
+    }
     pcm.reset()
     recorder = rec
     recording = true
@@ -104,8 +110,30 @@ object Assistant {
     recorder = null
     runCatching { rec?.stop() }
     rec?.release()
+    WakeWordEngine.releaseExternalMic("ptt")
     val audio = synchronized(pcm) { pcm.toByteArray() }
     if (System.currentTimeMillis() - startedAt < MIN_RECORD_MS || audio.size < SAMPLE_RATE / 2) {
+      _state.value = State.Idle
+      return
+    }
+    submitVoiceNote(audio)
+  }
+
+  /** Updates the robot bubble while hands-free "Hey Muse" wake word is capturing. */
+  internal fun onWakeWordListening(level: Float) {
+    if (!recording && _state.value !is State.Thinking) {
+      _state.value = State.Listening(level, handsFree = true)
+    }
+  }
+
+  /** Clears the listening bubble when a wake-word capture times out or is cancelled. */
+  internal fun onWakeWordCancelled() {
+    if (!recording && _state.value is State.Listening) _state.value = State.Idle
+  }
+
+  /** Sends 16 kHz mono PCM16LE audio as a WAV voice note to Muse's configured side chat. */
+  fun submitVoiceNote(audio: ByteArray) {
+    if (audio.size < SAMPLE_RATE / 2) {
       _state.value = State.Idle
       return
     }
@@ -115,7 +143,7 @@ object Assistant {
     scope.launch {
       val link = MuseLinkClient.activeInstance
       if (link == null) { History.update(id) { it.copy(status = HistoryEntry.Status.FAILED) }; fail("MUSE IS OFFLINE"); return@launch }
-      val result = link.ask(null, pcmToWav(audio, SAMPLE_RATE), BridgeRepository.config.value.museSessionId) { u ->
+      val result = link.ask(null, pcmToWav(audio, SAMPLE_RATE), BridgeRepository.config.value.museSessionId.trim()) { u ->
         if (u.heard.isNotBlank()) History.update(id) { it.copy(question = u.heard) }
         when {
           u.mergedInto != null -> {
@@ -143,15 +171,24 @@ object Assistant {
   }
 
   fun cancel() {
+    val wasRecording = recording
     recording = false
     runCatching { recorder?.stop() }
     recorder?.release()
     recorder = null
+    if (wasRecording) WakeWordEngine.releaseExternalMic("ptt")
     _state.value = State.Idle
   }
 
-  /** Back to idle (e.g. the user closed the bubble). */
-  fun dismiss() { if (!recording) _state.value = State.Idle }
+  /** Back to idle (e.g. the user closed the bubble); also cancels any active hands-free wake capture. */
+  fun dismiss() {
+    if (!recording) {
+      if ((_state.value as? State.Listening)?.handsFree == true) {
+        WakeWordEngine.cancelActiveCapture()
+      }
+      _state.value = State.Idle
+    }
+  }
 
   private fun fail(message: String): Boolean {
     _state.value = State.Problem(message)

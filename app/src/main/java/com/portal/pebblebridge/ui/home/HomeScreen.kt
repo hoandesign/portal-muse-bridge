@@ -145,7 +145,11 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
       now.timeInMillis - it.time < 3 * 60_000L
   }
   val view: BubbleView? = when {
-    assistant is Assistant.State.Listening -> BubbleView("voice-listen", "LISTENING", "Speak now... let go to send.", "")
+    assistant is Assistant.State.Listening -> {
+      val l = assistant as Assistant.State.Listening
+      if (l.handsFree) BubbleView("voice-listen", "HEY MUSE", "Listening... speak now (tap to cancel)", "")
+      else BubbleView("voice-listen", "LISTENING", "Speak now... let go to send.", "")
+    }
     assistant is Assistant.State.Thinking ->
       BubbleView("voice-think", "YOU", (assistant as Assistant.State.Thinking).heard.ifEmpty { "..." }, "MUSE IS THINKING...")
     assistant is Assistant.State.Problem -> BubbleView("voice-problem", "OOPS", (assistant as Assistant.State.Problem).message, "")
