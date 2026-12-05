@@ -400,6 +400,40 @@ class MuseFeaturesTest {
     }
   }
 
+  @Test fun `portal start_call validates mode wakes screen and dispatches voice or video`() {
+    val started = mutableListOf<String>()
+    com.portal.pebblebridge.home.ScreenController.resetForTesting()
+    PortalCommands.callStarterOverride = { mode ->
+      started += mode
+      null
+    }
+    try {
+      // Put screen in blackout first to verify start_call wakes it
+      com.portal.pebblebridge.home.ScreenController.hardwareLockOverride = { false }
+      assertTrue(PortalCommands.invoke("portal.screen_off", JSONObject()).getBoolean("ok"))
+      assertTrue(com.portal.pebblebridge.home.ScreenController.isBlackout.value)
+
+      // Default mode -> voice
+      val voiceRes = PortalCommands.invoke("portal.start_call", JSONObject())
+      assertTrue(voiceRes.getBoolean("ok"))
+      assertFalse(com.portal.pebblebridge.home.ScreenController.isBlackout.value)
+      assertEquals(listOf("voice"), started)
+
+      // Explicit video mode (case-insensitive)
+      val videoRes = PortalCommands.invoke("portal.start_call", JSONObject().put("mode", "VIDEO"))
+      assertTrue(videoRes.getBoolean("ok"))
+      assertEquals(listOf("voice", "video"), started)
+
+      // Invalid mode rejected
+      val badRes = PortalCommands.invoke("portal.start_call", JSONObject().put("mode", "sms"))
+      assertFalse(badRes.getBoolean("ok"))
+      assertEquals(listOf("voice", "video"), started)
+    } finally {
+      PortalCommands.callStarterOverride = null
+      com.portal.pebblebridge.home.ScreenController.resetForTesting()
+    }
+  }
+
   @Test fun `speaker cleans markdown and detects Vietnamese`() {
     assertEquals("Hello world", Speaker.forSpeech("**Hello** [world](https://x.y)"))
     assertTrue(Speaker.looksVietnamese("nhắc mình mua sữa"))

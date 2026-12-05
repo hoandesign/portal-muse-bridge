@@ -90,6 +90,7 @@ class BridgeService : Service() {
     com.portal.pebblebridge.home.History.init(this)
     com.portal.pebblebridge.home.Timers.init(this)
     com.portal.pebblebridge.muse.PortalCommands.init(this)
+    com.portal.pebblebridge.home.WakeWordEngine.init(this)
 
     mcpServer = McpHttpServer(port = BridgeRepository.config.value.port)
     mcpServer?.start(serviceScope)
@@ -143,6 +144,7 @@ class BridgeService : Service() {
 
   override fun onDestroy() {
     unregisterNetworkCallback()
+    com.portal.pebblebridge.home.WakeWordEngine.shutdown()
     com.portal.pebblebridge.call.LiveCallManager.endCall()
     zaloBotClient?.stop()
     zaloBotClient = null

@@ -57,6 +57,12 @@ android {
     }
   }
 
+  sourceSets {
+    getByName("main") {
+      jniLibs.directories.add("build/wakeword-jniLibs")
+    }
+  }
+
   lint {
     // Portal sideload target; Play Store is not the distribution channel.
     disable += "ExpiredTargetSdkVersion"

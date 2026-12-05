@@ -35,6 +35,8 @@ class CommandError(message: String) : Exception(message)
  */
 object PortalCommands {
   @Volatile private var appContext: Context? = null
+  /** Test hook for intercepting `portal.start_call` without launching LiveCallManager/Activity. */
+  internal var callStarterOverride: ((String) -> String?)? = null
 
   fun init(context: Context) {
     appContext = context.applicationContext
@@ -147,6 +149,56 @@ object PortalCommands {
           ok("Turned off the Portal screen.")
         com.portal.pebblebridge.home.ScreenOffResult.BLACKOUT_FALLBACK ->
           ok("Dimmed and blacked out the Portal screen (tap to wake; enable Device Admin via ADB for hardware display sleep).")
+      }
+    },
+    PortalCommand(
+      "portal.start_call",
+      "Use when asked to start, place, or activate a live voice or video call with Muse on the Portal.",
+      optional = listOf(CommandParam("mode", "string", "Call mode: 'voice' or 'video'. Default 'voice'.")),
+    ) { p ->
+      val mode = if (p.isNull("mode")) {
+        "voice"
+      } else {
+        p.optString("mode", "voice").trim().lowercase().ifEmpty { "voice" }
+      }
+      if (mode != "voice" && mode != "video") {
+        throw CommandError("mode must be 'voice' or 'video'")
+      }
+      if (com.portal.pebblebridge.call.LiveCallManager.isCallActive()) {
+        com.portal.pebblebridge.call.LiveCallManager.setMinimized(false)
+        ok("A live call is already active on the Portal.")
+      } else {
+        com.portal.pebblebridge.home.ScreenController.wake()
+        Speaker.stop()
+        val override = callStarterOverride
+        if (override != null) {
+          val err = override(mode)
+          if (err != null) throw CommandError(err)
+          ok("Started a live $mode call on the Portal.")
+        } else {
+          val ctx = appContext ?: throw CommandError("Portal is not ready to start a call")
+          if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+          ) {
+            throw CommandError("Microphone permission is required on the Portal to start a call.")
+          }
+          runCatching {
+            ctx.startActivity(
+              android.content.Intent(ctx, com.portal.pebblebridge.ui.MainActivity::class.java)
+                .addFlags(
+                  android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            )
+          }
+          if (mode == "video") {
+            com.portal.pebblebridge.call.LiveCallManager.startVideoCall(ctx)
+          } else {
+            com.portal.pebblebridge.call.LiveCallManager.startVoiceCall(ctx)
+          }
+          ok("Started a live $mode call on the Portal.")
+        }
       }
     },
     PortalCommand(
