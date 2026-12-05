@@ -53,6 +53,7 @@ object PortalCommands {
     ) { p ->
       val text = p.optString("text").trim().ifEmpty { throw CommandError("text is empty") }
       val title = p.optString("title").trim().uppercase().take(16).ifEmpty { "MUSE" }
+      com.portal.pebblebridge.home.ScreenController.wake()
       val id = java.util.UUID.randomUUID().toString()
       com.portal.pebblebridge.home.History.add(com.portal.pebblebridge.home.HistoryEntry(
         id, System.currentTimeMillis(), com.portal.pebblebridge.home.HistoryEntry.Kind.MESSAGE,
@@ -130,8 +131,23 @@ object PortalCommands {
       "portal.celebrate",
       "Use when asked to celebrate, dance, cheer or make the Portal's robot happy.",
     ) { _ ->
+      com.portal.pebblebridge.home.ScreenController.wake()
       DeviceEvents.emit(DeviceEvent.Celebrate)
       ok("The robot is celebrating.")
+    },
+    PortalCommand(
+      "portal.screen_off",
+      "Use when asked to turn off, sleep, dim to black, or shut off the Portal's screen or display.",
+    ) { _ ->
+      if (com.portal.pebblebridge.call.LiveCallManager.isCallActive()) {
+        throw CommandError("Cannot turn off screen while a live call is active; end the call first.")
+      }
+      when (com.portal.pebblebridge.home.ScreenController.turnOff(appContext)) {
+        com.portal.pebblebridge.home.ScreenOffResult.HARDWARE_LOCKED ->
+          ok("Turned off the Portal screen.")
+        com.portal.pebblebridge.home.ScreenOffResult.BLACKOUT_FALLBACK ->
+          ok("Dimmed and blacked out the Portal screen (tap to wake; enable Device Admin via ADB for hardware display sleep).")
+      }
     },
     PortalCommand(
       "portal.end_call",
@@ -187,6 +203,7 @@ object PortalCommands {
         CommandParam("icon", "string", "Single emoji icon for the launcher card, e.g. '🍅'."),
       ),
     ) { p ->
+      com.portal.pebblebridge.home.ScreenController.wake()
       if (com.portal.pebblebridge.call.LiveCallManager.isCallActive()) {
         com.portal.pebblebridge.call.LiveCallManager.setMinimized(true)
       }

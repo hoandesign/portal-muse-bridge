@@ -41,7 +41,7 @@ object DeviceGuide {
 
 ## What it shows and can do
 
-- **Pixel home**: 8-bit robot with speech bubble on the left; clock, date, weather, timer countdowns, and calendar on the right. Seven themes (`classic`, `pocket`, `ice`, `sunset`, `sakura`, `virtual boy`, `matcha`) via `portal.set_theme`. `portal.show_message`, `portal.celebrate`, `portal.set_volume` (0-100).
+- **Pixel home**: 8-bit robot with speech bubble on the left; clock, date, weather, timer countdowns, and calendar on the right. Seven themes (`classic`, `pocket`, `ice`, `sunset`, `sakura`, `virtual boy`, `matcha`) via `portal.set_theme`. `portal.show_message`, `portal.celebrate`, `portal.set_volume` (0-100), `portal.screen_off` (sleep/blackout screen).
 - **Ring notes**: Receives transcribed Pebble Index 01 voice notes over a local webhook and forwards them to Muse; replies show in the bubble and History (last 200).
 - **Voice and speech**: Hold robot for a 16 kHz WAV voice note, or start live voice/video calls (`portal.end_call` hangs up). Replies speak via Android TTS (EN/FR/DE/IT/ES; Vietnamese displays silently).
 - **Timers and alarms**: `portal.start_timer`, `portal.set_alarm` (HH:MM), `portal.list_timers`, `portal.cancel_timers` persist across restarts.

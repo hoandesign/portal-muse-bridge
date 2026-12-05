@@ -90,6 +90,8 @@ class MuseLinkClient(
   @Volatile
   private var registerId = ""
   @Volatile
+  private var registered = false
+  @Volatile
   private var controlDecoder = ControlDecoder()
   @Volatile
   private var subscribeLines = LineBuffer()
@@ -250,6 +252,7 @@ class MuseLinkClient(
         }
 
         setLinkState(LinkState.CONNECTING_WS)
+        registered = false
         val connectedDeferred = CompletableDeferred<Boolean>()
         val disconnectedDeferred = CompletableDeferred<Unit>()
         connectWebSocket(vm, connectedDeferred, disconnectedDeferred)
@@ -257,9 +260,11 @@ class MuseLinkClient(
         // Wait for handshake outcome
         val success = connectedDeferred.await()
         if (success) {
-          backoffMs = 2000L // Reset backoff on successful registration
           Log.i(TAG, "Noise session active; awaiting connection lifecycle termination...")
           disconnectedDeferred.await()
+          if (registered) {
+            backoffMs = 2000L // Reset backoff only after link.register succeeded
+          }
         }
       } catch (e: Exception) {
         Log.w(TAG, "Exception in link client loop", e)
@@ -652,6 +657,7 @@ class MuseLinkClient(
           activeWebSocket?.close(1000, "link.register rejected")
           return false
         } else {
+          registered = true
           Log.i(TAG, "Registered with Muse (reply keys: ${m.keys().asSequence().toList()}, result: ${m.optJSONObject("result")?.keys()?.asSequence()?.toList()})")
         }
       }
@@ -737,39 +743,53 @@ class MuseLinkClient(
     val turn = MuseTurn()
     router.open(turn)
     val request = PendingRequest()
-    val sid = synchronized(sendLock) {
-      val (sid, frames) = transport.startStreamRequest("POST", "/chat/stream", jsonHeaders())
-      pendingRequests[sid] = request
-      frames.forEach { ws.send(it.toByteString()) }
-      // Big bodies (voice notes) go in 16 KiB pieces, like the firmware.
-      var start = 0
-      do {
-        val end = minOf(body.size, start + BODY_CHUNK)
-        transport.encryptBodyChunk(sid, body.copyOfRange(start, end), endBody = end == body.size)
-          .forEach { ws.send(it.toByteString()) }
-        start = end
-      } while (start < body.size)
-      sid
-    }
+    var sid = -1L
+    var handedToFollower = false
+    try {
+      sid = synchronized(sendLock) {
+        if (ws !== activeWebSocket || transport !== noiseTransport) {
+          return@synchronized -1L
+        }
+        val (newSid, frames) = transport.startStreamRequest("POST", "/chat/stream", jsonHeaders())
+        pendingRequests[newSid] = request
+        frames.forEach { ws.send(it.toByteString()) }
+        // Big bodies (voice notes) go in 16 KiB pieces, like the firmware.
+        var start = 0
+        do {
+          val end = minOf(body.size, start + BODY_CHUNK)
+          transport.encryptBodyChunk(newSid, body.copyOfRange(start, end), endBody = end == body.size)
+            .forEach { ws.send(it.toByteString()) }
+          start = end
+        } while (start < body.size)
+        newSid
+      }
+      if (sid < 0L) {
+        return@withContext Result.failure(IOException("Not connected to Muse"))
+      }
 
-    val acked = withTimeoutOrNull(60_000L) { request.done.await() }
-    pendingRequests.remove(sid)
-    if (acked == null) {
-      router.close(turn)
-      return@withContext Result.failure(IOException("Muse did not acknowledge the message"))
+      val acked = withTimeoutOrNull(60_000L) { request.done.await() }
+      if (acked == null) {
+        return@withContext Result.failure(IOException("Muse did not acknowledge the message"))
+      }
+      if (request.status !in 200..299) {
+        return@withContext Result.failure(IOException("Muse refused the message: HTTP ${request.status}"))
+      }
+      val messageId = ackMessageId(request.body.toString("UTF-8"))
+      if (messageId.isEmpty() || onAnswer == null) {
+        return@withContext Result.success(messageId)
+      }
+      router.acknowledged(turn, messageId)
+      handedToFollower = true
+      scope.launch { followAnswer(turn, onAnswer) }
+      Result.success(messageId)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(e)
+    } finally {
+      if (sid >= 0L) pendingRequests.remove(sid, request)
+      if (!handedToFollower) router.close(turn)
     }
-    if (request.status !in 200..299) {
-      router.close(turn)
-      return@withContext Result.failure(IOException("Muse refused the message: HTTP ${request.status}"))
-    }
-    val messageId = ackMessageId(request.body.toString("UTF-8"))
-    if (messageId.isEmpty() || onAnswer == null) {
-      router.close(turn)
-      return@withContext Result.success(messageId)
-    }
-    router.acknowledged(turn, messageId)
-    scope.launch { followAnswer(turn, onAnswer) }
-    Result.success(messageId)
   }
 
   /** Reports the answer as it grows; done once it is whole and Muse has been quiet for 3 s. */
@@ -855,7 +875,7 @@ class MuseLinkClient(
           val ok = transport.encryptBodyChunk(sid, body.copyOfRange(start, end), endBody = end == body.size, service = service)
             .all { ws.send(it.toByteString()) }
           if (!ok) {
-            pendingRequests.remove(sid)
+            pendingRequests.remove(sid, request)
             return@withContext Result.failure(IOException("WebSocket send failed for $verb $path body"))
           }
           start = end
@@ -867,13 +887,13 @@ class MuseLinkClient(
     val completed = try {
       withTimeoutOrNull(timeoutMs) { request.done.await() }
     } catch (e: kotlinx.coroutines.CancellationException) {
-      pendingRequests.remove(sid)
+      pendingRequests.remove(sid, request)
       throw e
     } catch (e: Exception) {
-      pendingRequests.remove(sid)
+      pendingRequests.remove(sid, request)
       return@withContext Result.failure(e)
     }
-    pendingRequests.remove(sid)
+    pendingRequests.remove(sid, request)
     if (completed == null) {
       return@withContext Result.failure(IOException("Noise request $verb $path timed out"))
     }
@@ -896,6 +916,7 @@ class MuseLinkClient(
     val transport = noiseTransport ?: return Result.failure(IOException("Noise transport not ready"))
     val headers = extraHeaders
 
+    val activeStream = ActiveStream(onResponseStatus, onData, onClosed)
     val streamId = synchronized(sendLock) {
       if (ws !== activeWebSocket || transport !== noiseTransport) {
         return Result.failure(IOException("Noise session changed"))
@@ -906,9 +927,9 @@ class MuseLinkClient(
         headers = headers,
         service = service,
       )
-      activeStreams[sid] = ActiveStream(onResponseStatus, onData, onClosed)
+      activeStreams[sid] = activeStream
       if (!frames.all { ws.send(it.toByteString()) }) {
-        activeStreams.remove(sid)
+        activeStreams.remove(sid, activeStream)
         return Result.failure(IOException("WebSocket send failed opening $verb $path"))
       }
       sid
@@ -944,7 +965,7 @@ class MuseLinkClient(
       }
 
       override fun reset(reason: String) {
-        activeStreams.remove(streamId)
+        activeStreams.remove(streamId, activeStream)
         synchronized(sendLock) {
           if (ws !== activeWebSocket || transport !== noiseTransport) return
           runCatching {

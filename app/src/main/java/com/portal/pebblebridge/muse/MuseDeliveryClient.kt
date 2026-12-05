@@ -192,7 +192,9 @@ class MuseDeliveryClient(
 
       httpClient.newCall(request).execute().use { response ->
         if (!response.isSuccessful) {
-          RefreshGate.onFailure(RefreshGate.parseRetryAfterMs(response.header("Retry-After")))
+          if (isSamePairing(BridgeRepository.config.value, refreshToken)) {
+            RefreshGate.onFailure(RefreshGate.parseRetryAfterMs(response.header("Retry-After")))
+          }
           val errBody = response.body?.string().orEmpty().take(200)
           if (response.code == 401) {
             Log.w(TAG, "Token refresh rejected (HTTP 401) for node $deviceId: pairing revoked, re-pair with the Muse app. $errBody")
@@ -209,26 +211,43 @@ class MuseDeliveryClient(
         val newAccess = payload.optString("access_token")
         val newRefresh = payload.optString("refresh_token")
         if (newAccess.isNotBlank()) {
-          BridgeRepository.updateConfig(
-            config.copy(
-              museAccessToken = newAccess,
-              museRefreshToken = newRefresh.ifBlank { refreshToken },
+          val latest = BridgeRepository.config.value
+          if (isSamePairing(latest, refreshToken)) {
+            BridgeRepository.updateConfig(
+              latest.copy(
+                museAccessToken = newAccess,
+                museRefreshToken = newRefresh.ifBlank { refreshToken },
+              )
             )
-          )
-          RefreshGate.onSuccess()
-          Log.i(TAG, "Device token rotated for node $deviceId")
-          Result.success(newAccess)
+            RefreshGate.onSuccess()
+            Log.i(TAG, "Device token rotated for node $deviceId")
+            Result.success(newAccess)
+          } else {
+            Log.i(TAG, "Skipped stale token refresh write for node $deviceId (newer pairing active)")
+            latest.museAccessToken.takeIf { it.isNotBlank() }
+              ?.let { Result.success(it) }
+              ?: Result.failure(IOException("Stale token refresh superseded by newer pairing"))
+          }
         } else {
-          RefreshGate.onFailure()
+          if (isSamePairing(BridgeRepository.config.value, refreshToken)) {
+            RefreshGate.onFailure()
+          }
           Log.w(TAG, "Token refresh response missing access_token")
           Result.failure(IOException("Missing access_token in refresh response"))
         }
       }
     } catch (e: Exception) {
-      RefreshGate.onFailure()
+      if (isSamePairing(BridgeRepository.config.value, refreshToken)) {
+        RefreshGate.onFailure()
+      }
       Log.w(TAG, "Token refresh failed: ${e.javaClass.simpleName}: ${e.message}")
       Result.failure(e)
     }
+  }
+
+  private fun isSamePairing(latest: BridgeConfig, attemptedRefresh: String): Boolean {
+    val latestRefresh = latest.museRefreshToken.trim()
+    return latestRefresh == attemptedRefresh || (latestRefresh.isBlank() && latest.museAccessToken.isBlank())
   }
 }
 

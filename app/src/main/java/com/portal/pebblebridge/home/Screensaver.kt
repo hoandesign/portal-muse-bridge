@@ -32,6 +32,10 @@ class HomeDreamService : DreamService() {
   private fun launchHome() {
     if (launched) return
     launched = true
+    if (ScreenController.isBlackout.value) {
+      finish()
+      return
+    }
     startActivity(
       Intent(this, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

@@ -73,10 +73,14 @@ object Speaker {
     val engine = tts ?: return
     if (_status.value != Status.READY) return
     val clean = forSpeech(text)
-    if (clean.isBlank()) return
+    if (clean.isBlank()) {
+      stop()
+      return
+    }
     val vietnamese = looksVietnamese(clean)
     if (!shouldSpeak(vietnamese, vietnameseVoice)) {
-      // An English voice would mangle Vietnamese; the answer stays on screen only.
+      // An English voice would mangle Vietnamese; stop any prior utterance and show on screen only.
+      stop()
       Log.i(TAG, "no Vietnamese voice; showing the answer without reading it")
       return
     }
@@ -92,7 +96,12 @@ object Speaker {
     _speaking.value = false
   }
 
-  private val VIETNAMESE = Regex("[ăâđêôơưĂÂĐÊÔƠƯàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ]")
+  // Vietnamese-distinctive letters (ă, đ, ơ, ư), hook-above/dot-below/Vietnamese-only tildes,
+  // and stacked vowel+tone combinations — avoids false positives on French/Spanish/Italian/English
+  // loanwords like "café", "résumé", or "très bien".
+  private val VIETNAMESE = Regex(
+    "[ăđơưĂĐƠƯảạằẳẵắặầẩẫấậẻẽẹềểễếệỉĩịỏọồổỗốộờởỡớợủũụừửữứựỷỹỵẢẠẰẲẴẮẶẦẨẪẤẬẺẼẸỀỂỄẾỆỈĨỊỎỌỒỔỖỐỘỜỞỠỚỢỦŨỤỪỬỮỨỰỶỸỴ]"
+  )
 
   fun looksVietnamese(text: String) = VIETNAMESE.containsMatchIn(text)
 

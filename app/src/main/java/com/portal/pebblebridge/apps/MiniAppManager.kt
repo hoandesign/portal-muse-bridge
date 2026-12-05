@@ -53,6 +53,7 @@ object MiniAppManager {
     val html = store.readHtml(meta.id) ?: return Result.failure(IllegalStateException("App '${meta.id}' HTML missing"))
     clearLogs()
     appendLog("INFO", "Launching ${meta.name} (${meta.id})")
+    com.portal.pebblebridge.home.ScreenController.wake()
     _state.update {
       it.copy(
         launcherOpen = false,
@@ -86,6 +87,7 @@ object MiniAppManager {
     }
     clearLogs()
     appendLog("INFO", "Running $cleanName ($cleanId)" + if (install) " [installed]" else " [preview]")
+    com.portal.pebblebridge.home.ScreenController.wake()
     _state.update {
       it.copy(
         launcherOpen = false,

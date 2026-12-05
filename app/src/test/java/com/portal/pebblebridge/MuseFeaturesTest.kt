@@ -369,10 +369,48 @@ class MuseFeaturesTest {
     assertFalse(PortalCommands.invoke("portal.celebrate", JSONObject()).getBoolean("ok"))
   }
 
+  @Test fun `portal screen_off uses hardware lock when available and falls back to blackout otherwise`() {
+    com.portal.pebblebridge.home.ScreenController.resetForTesting()
+    try {
+      // Fallback path when Device Admin is not active
+      com.portal.pebblebridge.home.ScreenController.hardwareLockOverride = { false }
+      val fallback = PortalCommands.invoke("portal.screen_off", JSONObject())
+      assertTrue(fallback.getBoolean("ok"))
+      assertTrue(com.portal.pebblebridge.home.ScreenController.isBlackout.value)
+
+      // Showing a message wakes the screen out of blackout mode
+      val shown = PortalCommands.invoke("portal.show_message", JSONObject().put("text", "wake up"))
+      assertTrue(shown.getBoolean("ok"))
+      assertFalse(com.portal.pebblebridge.home.ScreenController.isBlackout.value)
+
+      // Timer/alarm Ring event wakes blackout directly even without MainActivity collecting
+      assertTrue(PortalCommands.invoke("portal.screen_off", JSONObject()).getBoolean("ok"))
+      assertTrue(com.portal.pebblebridge.home.ScreenController.isBlackout.value)
+      com.portal.pebblebridge.home.DeviceEvents.emit(com.portal.pebblebridge.home.DeviceEvent.Ring("TEA", isAlarm = false))
+      assertFalse(com.portal.pebblebridge.home.ScreenController.isBlackout.value)
+
+      // Hardware lock path when Device Admin is active
+      com.portal.pebblebridge.home.ScreenController.hardwareLockOverride = { true }
+      val locked = PortalCommands.invoke("portal.screen_off", JSONObject())
+      assertTrue(locked.getBoolean("ok"))
+      assertFalse(com.portal.pebblebridge.home.ScreenController.isBlackout.value)
+      assertTrue(locked.getJSONObject("payload").getString("result").contains("Turned off"))
+    } finally {
+      com.portal.pebblebridge.home.ScreenController.resetForTesting()
+    }
+  }
+
   @Test fun `speaker cleans markdown and detects Vietnamese`() {
     assertEquals("Hello world", Speaker.forSpeech("**Hello** [world](https://x.y)"))
     assertTrue(Speaker.looksVietnamese("nhắc mình mua sữa"))
+    assertTrue(Speaker.looksVietnamese("Xin chào, bạn khỏe không?"))
+    assertTrue(Speaker.looksVietnamese("Hà Nội đẹp quá"))
     assertFalse(Speaker.looksVietnamese("buy milk"))
+    assertFalse(Speaker.looksVietnamese("Let's meet at the café"))
+    assertFalse(Speaker.looksVietnamese("Update my résumé"))
+    assertFalse(Speaker.looksVietnamese("Bonjour, très bien"))
+    assertFalse(Speaker.looksVietnamese("¿Cómo estás?"))
+    assertFalse(Speaker.looksVietnamese("Ciao, è pronto"))
     assertEquals(2, Speaker.chunks("a".repeat(30) + ". " + "b".repeat(30), 40).size)
   }
 
