@@ -590,6 +590,10 @@ class NoiseTransport(
   private val nextStreamId = AtomicLong(1)
   private val recvLock = Any()
 
+  internal fun ensureMinStreamId(minId: Long) {
+    nextStreamId.updateAndGet { cur -> maxOf(cur, minId) }
+  }
+
   fun startStreamRequest(
     method: String,
     path: String,

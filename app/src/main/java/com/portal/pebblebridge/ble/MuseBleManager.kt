@@ -336,7 +336,9 @@ class MuseBleManager(
         if (!isRunning.get()) return@launch
         Log.i(TAG, "GattBinderHook ready=$ready. Initializing GATT server and BLE advertising off-thread...")
         setupGattServer()
-        startAdvertising()
+        if (!isAdvertising.get()) {
+          startAdvertising()
+        }
       }
     }
   }
@@ -979,59 +981,8 @@ class MuseBleManager(
           Log.i(TAG, "Sent wifi_scan_result to Muse app with ${scanEntries.size} networks: ${scanEntries.map { "${it.ssid}(sec=${it.secure})" }}")
         }
         "provision_v2" -> {
-          val valid = synchronized(pairingLock) {
-            if (pairingState != PairingState.READY && pairingState != PairingState.PROVISIONING) {
-              false
-            } else {
-              pairingState = PairingState.PROVISIONING
-              true
-            }
-          }
-          if (!valid) {
-            Log.e(TAG, "provision_v2 rejected: state is $pairingState (confirm required)")
-            sendEncryptedStatus(device, "error_pairing_confirm_required")
+          if (!processProvisionV2(command, expectedDevice = device) { status -> sendEncryptedStatus(device, status) }) {
             return
-          }
-          val creds = command.optJSONObject("credentials") ?: command
-          val accessToken = creds.optString("access_token")
-          val refreshToken = creds.optString("refresh_token")
-          val apiUrl = creds.optString("api_url")
-          val apiUrlV2 = creds.optString("api_url_v2")
-          val noiseHost = creds.optString("noise_host")
-
-          Log.i(
-            TAG,
-            "Received Provisioning Credentials: apiUrl=$apiUrlV2 noiseHost=$noiseHost hasAccessToken=${accessToken.isNotBlank()} hasRefreshToken=${refreshToken.isNotBlank()}"
-          )
-
-          if (accessToken.isBlank()) {
-            Log.w(TAG, "provision_v2 missing access_token; rejecting provisioning")
-            sendEncryptedStatus(device, "error_auth_failed")
-            return
-          }
-
-          // Store the offered node_id together with the tokens before marking paired (upstream #414).
-          BridgeRepository.setPairedNodeId(setupNodeId)
-          BridgeRepository.updateConfig(
-            BridgeRepository.config.value.copy(
-              museAccessToken = accessToken,
-              museRefreshToken = refreshToken,
-              museApiUrl = apiUrlV2.ifBlank { apiUrl.ifBlank { "https://api.muse.ai" } },
-              museNoiseHost = noiseHost,
-            )
-          )
-
-          synchronized(pairingLock) {
-            pairingWatchdogJob?.cancel()
-            pairingWatchdogJob = null
-          }
-
-          isPaired = true
-          BridgeRepository.setPaired(true)
-          com.portal.pebblebridge.muse.RefreshGate.reset()
-          com.portal.pebblebridge.muse.MuseLinkClient.activeInstance?.let { client ->
-            client.reconnect()
-            client.triggerReconnect()
           }
 
           sendEncryptedStatus(device, "wifi_connecting")
@@ -1046,9 +997,21 @@ class MuseBleManager(
           // the peripheral waits BLE_SHUTDOWN_DELAY_S (1.5s) to guarantee ATT delivery,
           // cleanly cancels the GATT connection, and stops BLE advertising completely.
           synchronized(pairingLock) {
+            if (pairingState != PairingState.PROVISIONING || activePairingDevice?.address != device.address) {
+              return
+            }
             shutdownJob?.cancel()
             shutdownJob = scope.launch {
               delay(1500)
+              val stillCurrent = synchronized(pairingLock) {
+                pairingState == PairingState.PROVISIONING && activePairingDevice?.address == device.address
+              }
+              if (!stillCurrent) {
+                synchronized(pairingLock) {
+                  shutdownJob = null
+                }
+                return@launch
+              }
               try {
                 Log.i(TAG, "Disconnecting GATT client ${device.address} after successful provisioning...")
                 gattServer?.cancelConnection(device)
@@ -1336,6 +1299,122 @@ class MuseBleManager(
     synchronized(pairingLock) {
       activePairingDevice = device
     }
+  }
+
+  private fun JSONObject.optNonNullString(key: String): String =
+    if (isNull(key)) "" else optString(key, "")
+
+  internal fun validateProvisionFields(
+    accessToken: String,
+    apiUrl: String,
+    apiUrlV2: String,
+    noiseHost: String,
+  ): String? {
+    if (accessToken.isBlank()) return "error_auth_failed"
+    if (!com.portal.pebblebridge.muse.MuseServerHosts.apiAllowed(apiUrl) ||
+      !com.portal.pebblebridge.muse.MuseServerHosts.apiAllowed(apiUrlV2) ||
+      !com.portal.pebblebridge.muse.MuseServerHosts.noiseAllowed(noiseHost)
+    ) {
+      return "error_invalid_host"
+    }
+    return null
+  }
+
+  internal suspend fun processProvisionV2(
+    command: JSONObject,
+    expectedDevice: BluetoothDevice? = null,
+    sendStatus: suspend (String) -> Unit,
+  ): Boolean {
+    val valid = synchronized(pairingLock) {
+      val deviceOk = expectedDevice == null || activePairingDevice?.address == expectedDevice.address
+      if ((pairingState != PairingState.READY && pairingState != PairingState.PROVISIONING) || !deviceOk) {
+        false
+      } else {
+        pairingState = PairingState.PROVISIONING
+        true
+      }
+    }
+    if (!valid) {
+      Log.e(TAG, "provision_v2 rejected: state is $pairingState (confirm required)")
+      sendStatus("error_pairing_confirm_required")
+      return false
+    }
+
+    val creds = command.optJSONObject("credentials") ?: command
+    val accessToken = creds.optNonNullString("access_token")
+    val refreshToken = creds.optNonNullString("refresh_token")
+    val apiUrl = creds.optNonNullString("api_url")
+    val apiUrlV2 = creds.optNonNullString("api_url_v2")
+    val noiseHost = creds.optNonNullString("noise_host")
+
+    val err = validateProvisionFields(accessToken, apiUrl, apiUrlV2, noiseHost)
+    if (err != null) {
+      synchronized(pairingLock) {
+        if (pairingState == PairingState.PROVISIONING &&
+          (expectedDevice == null || activePairingDevice?.address == expectedDevice.address)) {
+          pairingState = PairingState.READY
+        }
+      }
+      Log.w(TAG, "provision_v2 rejected: $err (hasAccessToken=${accessToken.isNotBlank()})")
+      sendStatus(err)
+      return false
+    }
+
+    val stillValid = synchronized(pairingLock) {
+      pairingState == PairingState.PROVISIONING &&
+        (expectedDevice == null || activePairingDevice?.address == expectedDevice.address)
+    }
+    if (!stillValid) {
+      Log.w(TAG, "provision_v2 aborted before commit: pairing session invalidated")
+      return false
+    }
+
+    val wasPaired = BridgeRepository.isPaired()
+    val prevConfig = BridgeRepository.config.value
+    if (wasPaired ||
+      (prevConfig.museAccessToken.isNotBlank() && prevConfig.museAccessToken != accessToken) ||
+      prevConfig.museRefreshToken.isNotBlank()) {
+      com.portal.pebblebridge.state.OwnerDataWiper.wipeMusePairingAndOwnerData(
+        clearDeveloperSdkToken = false,
+        restartBlePairing = false,
+      )
+    }
+
+    Log.i(
+      TAG,
+      "Received Provisioning Credentials: apiUrl=$apiUrlV2 noiseHost=$noiseHost hasAccessToken=${accessToken.isNotBlank()} hasRefreshToken=${refreshToken.isNotBlank()}"
+    )
+
+    // Store the offered node_id together with the tokens before marking paired (upstream #414).
+    BridgeRepository.bumpPairingEpoch()
+    BridgeRepository.setPairedNodeId(setupNodeId)
+    val latest = BridgeRepository.config.value
+    BridgeRepository.updateConfig(
+      latest.copy(
+        museAccessToken = accessToken,
+        museRefreshToken = refreshToken,
+        museApiUrl = apiUrlV2.ifBlank { com.portal.pebblebridge.muse.MuseServerHosts.DEFAULT_API_URL },
+        museNoiseHost = noiseHost,
+        museSessionId = "",
+      )
+    )
+    com.portal.pebblebridge.muse.MuseErrorReporter.onNewPairingIfInitialized(
+      com.portal.pebblebridge.BuildConfig.VERSION_NAME
+    )
+
+    synchronized(pairingLock) {
+      pairingWatchdogJob?.cancel()
+      pairingWatchdogJob = null
+    }
+
+    isPaired = true
+    BridgeRepository.setPaired(true)
+    com.portal.pebblebridge.muse.RefreshGate.reset()
+    com.portal.pebblebridge.muse.MuseLinkClient.activeInstance?.let { client ->
+      client.reconnect()
+      client.triggerReconnect()
+    }
+    return true
   }
 
   private fun buildTranscript(

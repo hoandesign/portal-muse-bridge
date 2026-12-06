@@ -89,11 +89,59 @@ object BridgeRepository {
   var pairedNodeId: String = ""
     private set
 
+  private val _pairingEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+  val pairingEpoch: Long
+    get() = _pairingEpoch.get()
+
+  fun bumpPairingEpoch(): Long = _pairingEpoch.incrementAndGet()
+
   private val _museLinkState = MutableStateFlow(com.portal.pebblebridge.model.LinkState.DISCONNECTED)
   val museLinkState: StateFlow<com.portal.pebblebridge.model.LinkState> = _museLinkState.asStateFlow()
 
   fun updateMuseLinkState(state: com.portal.pebblebridge.model.LinkState) {
     _museLinkState.value = state
+  }
+
+  private val _museUnreachable = MutableStateFlow(false)
+  val museUnreachable: StateFlow<Boolean> = _museUnreachable.asStateFlow()
+
+  private val _lastMuseRecoveredAtMs = MutableStateFlow(0L)
+  val lastMuseRecoveredAtMs: StateFlow<Long> = _lastMuseRecoveredAtMs.asStateFlow()
+
+  fun updateMuseUnreachable(unreachable: Boolean, recovered: Boolean = !unreachable) {
+    val prev = _museUnreachable.value
+    _museUnreachable.value = unreachable
+    if (prev && !unreachable && recovered) {
+      _lastMuseRecoveredAtMs.value = System.currentTimeMillis()
+    }
+  }
+
+  private val _museName = MutableStateFlow<String?>(null)
+  val museName: StateFlow<String?> = _museName.asStateFlow()
+
+  fun setMuseName(name: String?) {
+    _museName.value = sanitizeMuseName(name)
+  }
+
+  fun sanitizeMuseName(raw: String?): String? {
+    if (raw == null) return null
+    val cleaned = buildString(minOf(raw.length, 64)) {
+      for (ch in raw) {
+        if (ch.code >= 0x20 && ch.code != 0x7F) append(ch)
+      }
+    }.trim().take(64)
+    return cleaned.ifBlank { null }
+  }
+
+  /**
+   * Press Start 2P (`PixelFont`) is ASCII-only (AGENTS.md), so only promote [museName] onto pixel
+   * UI chrome when it is short printable ASCII; otherwise return [fallback].
+   */
+  fun asciiPixelLabel(museName: String?, fallback: String = "MUSE"): String {
+    val clean = sanitizeMuseName(museName) ?: return fallback
+    if (clean.length !in 1..16) return fallback
+    if (!clean.all { it in ' '..'~' }) return fallback
+    return clean.uppercase()
   }
 
   private val _zaloBotStatus = MutableStateFlow(com.portal.pebblebridge.model.ZaloBotStatus())
@@ -110,9 +158,13 @@ object BridgeRepository {
     _notes.value = emptyList()
     _bleDeviceName.value = "MuseGadget"
     _museLinkState.value = com.portal.pebblebridge.model.LinkState.DISCONNECTED
+    _museUnreachable.value = false
+    _lastMuseRecoveredAtMs.value = 0L
+    _museName.value = null
     _zaloBotStatus.value = com.portal.pebblebridge.model.ZaloBotStatus()
     nodeId = "homelink-e1890c"
     pairedNodeId = ""
+    _pairingEpoch.incrementAndGet()
   }
 
   fun initPersistence(context: Context) {

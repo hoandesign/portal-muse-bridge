@@ -77,29 +77,41 @@ class MiniAppStore(private val rootDir: File) {
 
   fun ensureSeeded() {
     synchronized(lock) {
-      val hasManifest = manifestFile.exists()
-      val existingPomodoro = _apps.value.firstOrNull { it.id == "pomodoro" }
-      if (!hasManifest || (existingPomodoro?.source == "builtin" && htmlFile("pomodoro").takeIf { it.isFile }?.readText(Charsets.UTF_8) != BUILTIN_POMODORO_HTML)) {
-        installLocked(
-          id = "pomodoro",
-          name = "Pomodoro",
-          description = "25/5 focus timer with ring progress",
-          icon = "🍅",
-          html = BUILTIN_POMODORO_HTML,
-          source = "builtin",
-        )
-      }
-      val existingClock = _apps.value.firstOrNull { it.id == "flip-clock" }
-      if (!hasManifest || (existingClock?.source == "builtin" && htmlFile("flip-clock").takeIf { it.isFile }?.readText(Charsets.UTF_8) != BUILTIN_FLIP_CLOCK_HTML)) {
-        installLocked(
-          id = "flip-clock",
-          name = "Flip Clock",
-          description = "Minimal full-screen desk clock",
-          icon = "🕒",
-          html = BUILTIN_FLIP_CLOCK_HTML,
-          source = "builtin",
-        )
-      }
+      ensureSeededLocked(restoreDeleted = false)
+    }
+  }
+
+  private fun ensureSeededLocked(restoreDeleted: Boolean = false) {
+    val firstSeed = !manifestFile.exists()
+    val existingPomodoro = _apps.value.firstOrNull { it.id == "pomodoro" }
+    val needPomodoro = firstSeed ||
+      (restoreDeleted && existingPomodoro == null) ||
+      (existingPomodoro != null && existingPomodoro.source == "builtin" &&
+        htmlFile("pomodoro").takeIf { it.isFile }?.readText(Charsets.UTF_8) != BUILTIN_POMODORO_HTML)
+    if (needPomodoro) {
+      installLocked(
+        id = "pomodoro",
+        name = "Pomodoro",
+        description = "25/5 focus timer with ring progress",
+        icon = "🍅",
+        html = BUILTIN_POMODORO_HTML,
+        source = "builtin",
+      )
+    }
+    val existingClock = _apps.value.firstOrNull { it.id == "flip-clock" }
+    val needClock = firstSeed ||
+      (restoreDeleted && existingClock == null) ||
+      (existingClock != null && existingClock.source == "builtin" &&
+        htmlFile("flip-clock").takeIf { it.isFile }?.readText(Charsets.UTF_8) != BUILTIN_FLIP_CLOCK_HTML)
+    if (needClock) {
+      installLocked(
+        id = "flip-clock",
+        name = "Flip Clock",
+        description = "Minimal full-screen desk clock",
+        icon = "🕒",
+        html = BUILTIN_FLIP_CLOCK_HTML,
+        source = "builtin",
+      )
     }
   }
 
@@ -115,6 +127,16 @@ class MiniAppStore(private val rootDir: File) {
     synchronized(lock) {
       val f = htmlFile(id)
       return if (f.isFile) f.readText(Charsets.UTF_8) else null
+    }
+  }
+
+  fun readInstalled(rawId: String): Pair<MiniAppMeta, String>? {
+    val id = runCatching { validateId(rawId) }.getOrNull() ?: return null
+    synchronized(lock) {
+      val meta = _apps.value.firstOrNull { it.id == id } ?: return null
+      val f = htmlFile(id)
+      if (!f.isFile) return null
+      return meta to f.readText(Charsets.UTF_8)
     }
   }
 
@@ -181,6 +203,27 @@ class MiniAppStore(private val rootDir: File) {
         _apps.value = existing.toList()
       }
       return removed
+    }
+  }
+
+  /**
+   * Removes all non-builtin apps, all `.html` files not belonging to built-ins, and all
+   * `.state.json` files (including built-in app state), keeping starter built-in apps intact.
+   */
+  fun wipeUserApps() {
+    synchronized(lock) {
+      val builtins = _apps.value.filter { it.source == "builtin" }
+      val keepIds = builtins.map { it.id }.toSet()
+      rootDir.listFiles()?.forEach { f ->
+        val name = f.name
+        when {
+          name.endsWith(".state.json") -> f.delete()
+          name.endsWith(".html") && name.removeSuffix(".html") !in keepIds -> f.delete()
+        }
+      }
+      saveManifestLocked(builtins)
+      _apps.value = builtins.toList()
+      ensureSeededLocked(restoreDeleted = true)
     }
   }
 

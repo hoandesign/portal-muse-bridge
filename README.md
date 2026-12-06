@@ -112,7 +112,7 @@ Long-press the home screen to open them:
 
 | Tab | What's there |
 |---|---|
-| **Status** | Webhook URLs (home and Tailscale), send a test note, pairing and cloud-link status, live note feed. **⚙ Connection** holds the tokens and side-chat ID. |
+| **Status** | Webhook URLs (home and Tailscale), send a test note, pairing and cloud-link status (with your Muse's name and **Unpair & Wipe Muse**), live note feed. **⚙ Connection** holds the tokens and side-chat ID. |
 | **Home screen** | Weather city, °C/°F, 24-hour clock, seconds, week start, robot dancing, how long note bubbles stay, color theme, night dimming, burn-in protection |
 | **Screensaver** | Use as the Portal screensaver, keep the screen on, permission status |
 
@@ -198,8 +198,8 @@ Set an **MCP token** in **Settings → ⚙ Connection** to require `Authorizatio
 
 ## How it works
 
-- `ble/`: GATT server and community pairing v5 (ECDH, encrypted envelopes, `provision_v2`), mirroring the Linux SDK.
-- `muse/`: `fetch_vms`, token refresh (`RefreshGate`), and the Noise XX WebSocket link to `wss://<noise_host>/v1/noise?vm_id=…&app_id=hatch-web` (default `hatch.metaaivm.com`), Gadget API control stream (`POST /api/gadget/control` on `ServiceType 6`), `/chat/stream`, and `/chat/subscribe`.
+- `ble/`: GATT server and community pairing v5 (ECDH, encrypted envelopes, `provision_v2` with `MuseServerHosts` validation), mirroring the Linux SDK.
+- `muse/`: `fetch_vms`, token refresh (`RefreshGate`), same-origin bounded redirects (`MuseHttp`), Gadget API `GET /api/gadget/me` & control stream (`POST /api/gadget/control` on `ServiceType 6`), `/chat/stream`, `/chat/subscribe` (with `WidgetMarkerFilter`), and opt-in `MuseErrorReporter` (`link.error_report`).
 - `call/`: Live Voice Call (`/voice/realtime` NDJSON + PCM16LE 24 kHz) and Live Video Call (`call/rtc/`: Thrift Compact JOIN, ICE-lite UDP/TCP, STUN, SRTP, Concentus Opus 48 kHz mono, and `MediaCodec` H.264 decoding).
 - `apps/`: File-backed `MiniAppStore` (up to 24 apps, 160 KB HTML / 64 KB state) and `MiniAppManager` for Muse-built HTML/CSS/JS mini-apps.
 - `zalo/`: Zalo Bot Platform long-polling bridge (`getUpdates` → Muse → `sendMessage`).

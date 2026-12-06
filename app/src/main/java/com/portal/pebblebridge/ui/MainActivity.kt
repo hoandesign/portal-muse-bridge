@@ -266,7 +266,12 @@ fun BridgeScreen(
   val isPaired by BridgeRepository.isPaired.collectAsState()
   val bleDeviceName by BridgeRepository.bleDeviceName.collectAsState()
   val museLinkState by BridgeRepository.museLinkState.collectAsState()
+  val museName by BridgeRepository.museName.collectAsState()
   var showSettings by remember { mutableStateOf(false) }
+  var showUnpairConfirm by remember { mutableStateOf(false) }
+  androidx.compose.runtime.LaunchedEffect(isPaired) {
+    if (!isPaired) showUnpairConfirm = false
+  }
 
   val mcpUrl = "http://${serverStatus.localIp}:${serverStatus.port}/api/mcp"
   val webhookUrl = "http://${serverStatus.localIp}:${serverStatus.port}/ingest"
@@ -412,6 +417,14 @@ fun BridgeScreen(
             ) {
               Text(if (isPaired) "Re-pair Meta Muse" else "Restart Pairing Mode", fontSize = 12.sp)
             }
+            if (isPaired) {
+              OutlinedButton(
+                onClick = { showUnpairConfirm = true },
+                modifier = Modifier.fillMaxWidth()
+              ) {
+                Text("Unpair & Wipe Muse", fontSize = 12.sp, color = Color(0xFFF87171))
+              }
+            }
           }
         }
 
@@ -442,6 +455,14 @@ fun BridgeScreen(
                 fontSize = 13.sp,
                 color = statusColor,
                 fontWeight = FontWeight.SemiBold
+              )
+            }
+            if (!museName.isNullOrBlank()) {
+              Text(
+                "Muse: $museName",
+                fontSize = 12.sp,
+                color = Color(0xFF34D399),
+                fontWeight = FontWeight.Medium
               )
             }
             Text(
@@ -575,6 +596,46 @@ fun BridgeScreen(
       }
     )
   }
+
+  if (showUnpairConfirm) {
+    Dialog(onDismissRequest = { showUnpairConfirm = false }) {
+      Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E24)),
+        border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFFF87171)),
+        modifier = Modifier.fillMaxWidth(0.85f).padding(16.dp),
+      ) {
+        Column(
+          modifier = Modifier.padding(24.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Text("Unpair & Wipe Muse?", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)
+          Text(
+            "This erases Muse credentials, chat history, timers, and Muse-installed mini-apps on this Portal, and puts it back into pairing mode.",
+            fontSize = 13.sp,
+            color = Color(0xFFD4D4D8),
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+          ) {
+            OutlinedButton(onClick = { showUnpairConfirm = false }) {
+              Text("Cancel")
+            }
+            Button(
+              onClick = {
+                showUnpairConfirm = false
+                com.portal.pebblebridge.state.OwnerDataWiper.wipeMusePairingAndOwnerData(clearDeveloperSdkToken = false)
+              },
+              colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
+            ) {
+              Text("Unpair & Wipe", fontWeight = FontWeight.Bold)
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 @Composable
@@ -685,12 +746,19 @@ fun SettingsDialog(
             Text("Cancel")
           }
           Button(onClick = {
+            val normalizedUrl = museApiUrl.trim().let { u ->
+              if (u.startsWith("https://", ignoreCase = true) || u.startsWith("http://", ignoreCase = true)) {
+                u.trimEnd('/')
+              } else {
+                u
+              }
+            }
             onSave(
               config.copy(
                 mcpToken = mcpToken.trim(),
                 developerSdkToken = developerSdkToken.trim(),
                 museSessionId = museSessionId.trim(),
-                museApiUrl = museApiUrl.trim(),
+                museApiUrl = normalizedUrl,
               )
             )
           }) {

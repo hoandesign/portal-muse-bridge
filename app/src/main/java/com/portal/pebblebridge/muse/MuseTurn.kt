@@ -140,21 +140,96 @@ class ChatEvent(val json: JSONObject) {
 }
 
 /**
+ * Strips `[[hatch_widget:...]]` option-picker markers from streaming or complete Muse replies,
+ * matching upstream `muse_chat_session.cpp` (#509).
+ */
+class WidgetMarkerFilter {
+  private var markerPrefix = 0
+  private var insideMarker = false
+  private var closingBracket = false
+
+  fun feed(chunk: String): String {
+    if (chunk.isEmpty()) return ""
+    val out = StringBuilder(chunk.length)
+    var i = 0
+    while (i < chunk.length) {
+      val ch = chunk[i]
+      if (insideMarker) {
+        val end = closingBracket && ch == ']'
+        closingBracket = ch == ']'
+        if (end) {
+          insideMarker = false
+          closingBracket = false
+        }
+        i++
+      } else if (ch == OPEN[markerPrefix]) {
+        markerPrefix++
+        if (markerPrefix == OPEN.length) {
+          markerPrefix = 0
+          insideMarker = true
+        }
+        i++
+      } else if (markerPrefix > 0) {
+        if (markerPrefix == 2 && ch == '[') {
+          // In "[[[", keep the first '[' and continue matching "[[" at the last two brackets.
+          out.append('[')
+          i++
+        } else {
+          out.append(OPEN, 0, markerPrefix)
+          markerPrefix = 0
+        }
+      } else {
+        out.append(ch)
+        i++
+      }
+    }
+    return out.toString()
+  }
+
+  /** Flushes any non-marker partial prefix; discards an unclosed marker. */
+  fun finish(): String {
+    val tail = if (!insideMarker && markerPrefix > 0) OPEN.substring(0, markerPrefix) else ""
+    markerPrefix = 0
+    insideMarker = false
+    closingBracket = false
+    return tail
+  }
+
+  companion object {
+    const val OPEN = "[[hatch_widget:"
+
+    fun strip(text: String): String {
+      if (!text.contains(OPEN)) return text
+      val f = WidgetMarkerFilter()
+      return (f.feed(text) + f.finish()).trimEnd()
+    }
+  }
+}
+
+/**
  * One question and the answer adding up to it. Ported from hey-muse's `turn.go`
  * (https://github.com/wobsoriano/hey-muse, MIT), which extends Meta's Muse Gadget SDK (Apache-2.0). Which events belong
  * to which question is decided by [TurnRouter], since several questions can be open at once.
  */
 class MuseTurn {
-  private class Reply(val id: String, var text: String = "", var done: Boolean = false)
+  private class Reply(
+    val id: String,
+    var text: String = "",
+    var done: Boolean = false,
+    val filter: WidgetMarkerFilter = WidgetMarkerFilter(),
+  )
 
+  @Volatile
   var messageId: String = ""
     private set
   private val replies = mutableListOf<Reply>()
   /** Muse saying it is still working, which holds the turn open through a pause. */
   private var busy = false
   /** What Muse heard: for a voice note, the transcript. */
+  @Volatile
   var heard: String = ""
     private set
+  @Volatile
   var lastEventAt: Long = System.currentTimeMillis()
     private set
   /** Set when Muse answered this question together with a later one, in that one's reply. */
@@ -189,11 +264,21 @@ class MuseTurn {
     val reply = replies.firstOrNull { it.id == id } ?: Reply(id).also { if (replies.size < 32) replies += it }
     when (e.event) {
       "delta.message_start" -> Unit
-      "delta.text_append" -> reply.text = (reply.text + e.str("text")).take(MAX_TEXT)
+      "delta.text_append" -> {
+        val visible = reply.filter.feed(e.str("text"))
+        if (visible.isNotEmpty()) reply.text = (reply.text + visible).take(MAX_TEXT)
+      }
       else -> {
         val final = e.str("display_text").ifEmpty { e.str("content") }
-        if (final.isNotEmpty()) reply.text = final.take(MAX_TEXT)
-        if (e.event == "delta.message_done" || e.ready) reply.done = true
+        val isDone = e.event == "delta.message_done" || e.ready
+        if (final.isNotEmpty()) {
+          val cleaned = WidgetMarkerFilter.strip(final)
+          reply.text = (if (isDone) cleaned.trimEnd() else cleaned).take(MAX_TEXT)
+        } else if (isDone) {
+          val tail = reply.filter.finish()
+          reply.text = (reply.text + tail).trimEnd().take(MAX_TEXT)
+        }
+        if (isDone) reply.done = true
       }
     }
   }
@@ -230,6 +315,7 @@ class TurnRouter {
 
   @Synchronized fun open(t: MuseTurn) { open += t }
   @Synchronized fun close(t: MuseTurn) { open -= t; if (open.isEmpty()) pending.clear() }
+  @Synchronized fun closeAll() { open.clear(); pending.clear() }
   @Synchronized fun isOpen(t: MuseTurn) = t in open
   @Synchronized fun openCount() = open.size
 

@@ -124,6 +124,9 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
   val timers by Timers.timers.collectAsState()
   val playing by Playback.now.collectAsState()
   val history by History.entries.collectAsState()
+  val isPaired by BridgeRepository.isPaired.collectAsState()
+  val museUnreachable by BridgeRepository.museUnreachable.collectAsState()
+  val lastRecoveredAt by BridgeRepository.lastMuseRecoveredAtMs.collectAsState()
   var robotLine by remember { mutableStateOf<Pair<String, Long>?>(null) }
   var hiddenNotes by remember { mutableStateOf(setOf<String>()) }
   var typingDone by remember { mutableStateOf(false) }
@@ -143,6 +146,15 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
     it.kind == HistoryEntry.Kind.RING && it.id !in hiddenNotes &&
       it.status in setOf(HistoryEntry.Status.SENDING, HistoryEntry.Status.WAITING, HistoryEntry.Status.FAILED) &&
       now.timeInMillis - it.time < 3 * 60_000L
+  }
+  LaunchedEffect(lastRecoveredAt, waitingNote?.id, waitingNote?.status) {
+    val failed = waitingNote
+    if (failed != null &&
+      failed.status == HistoryEntry.Status.FAILED &&
+      lastRecoveredAt > failed.time
+    ) {
+      hiddenNotes = hiddenNotes + failed.id
+    }
   }
   val view: BubbleView? = when {
     assistant is Assistant.State.Listening -> {
@@ -343,7 +355,13 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
       modifier = Modifier.align(Alignment.TopEnd).padding(top = 36.dp, end = 40.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text("TAP: THEME   HOLD: SETTINGS", fontFamily = PixelFont, fontSize = 9.sp, color = GB.Dark)
+      val unreachable = isPaired && museUnreachable
+      Text(
+        if (unreachable) "CAN'T REACH MUSE" else "TAP: THEME   HOLD: SETTINGS",
+        fontFamily = PixelFont,
+        fontSize = 9.sp,
+        color = if (unreachable) GB.Light else GB.Dark,
+      )
       Spacer(Modifier.width(20.dp))
       val unseen = History.unseen(history)
       PixelFrame(

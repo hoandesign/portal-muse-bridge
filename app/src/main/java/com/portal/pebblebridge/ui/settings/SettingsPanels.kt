@@ -358,6 +358,13 @@ fun MuseSettingsPanel() {
           // Commands are announced at registration, so reconnect to update Muse.
           com.portal.pebblebridge.muse.MuseLinkClient.activeInstance?.reconnect()
         }
+        ToggleRow(
+          "Report crashes to Muse",
+          "Sends crash type & code location once after an unexpected crash — never logs, messages, or personal data",
+          s.errorReportingEnabled,
+        ) { v ->
+          HomePrefs.update { it.copy(errorReportingEnabled = v) }
+        }
         com.portal.pebblebridge.muse.PortalCommands.all.forEach { c ->
           Text("• ${c.name.removePrefix("portal.")}: ${c.description.substringBefore(". ").removePrefix("Use when asked to ")}",
             fontSize = 12.sp, color = if (s.museCommands) Muted else Color(0xFF52525B))

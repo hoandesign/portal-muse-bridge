@@ -49,8 +49,8 @@ object MiniAppManager {
 
   fun launchInstalled(id: String): Result<MiniAppMeta> {
     val store = MiniAppStore.get() ?: return Result.failure(IllegalStateException("App store not initialized"))
-    val meta = store.find(id) ?: return Result.failure(IllegalArgumentException("App '$id' is not installed"))
-    val html = store.readHtml(meta.id) ?: return Result.failure(IllegalStateException("App '${meta.id}' HTML missing"))
+    val (meta, html) = store.readInstalled(id)
+      ?: return Result.failure(IllegalArgumentException("App '$id' is not installed"))
     clearLogs()
     appendLog("INFO", "Launching ${meta.name} (${meta.id})")
     com.portal.pebblebridge.home.ScreenController.wake()
@@ -142,6 +142,10 @@ object MiniAppManager {
   }
 
   fun getLogs(): List<String> = synchronized(logLock) { logs.toList() }
+
+  fun clearLogsForWipe() {
+    clearLogs()
+  }
 
   private fun clearLogs() {
     synchronized(logLock) {

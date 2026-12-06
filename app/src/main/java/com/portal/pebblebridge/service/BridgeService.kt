@@ -85,6 +85,7 @@ class BridgeService : Service() {
     // Initialize preferences, speaker, history, timers, and PortalCommands BEFORE starting
     // network/MCP/Noise servers so incoming requests or command registrations see live context.
     com.portal.pebblebridge.home.HomePrefs.init(this)
+    com.portal.pebblebridge.muse.MuseErrorReporter.init(this, com.portal.pebblebridge.BuildConfig.VERSION_NAME)
     com.portal.pebblebridge.home.ScreensaverGuard.watch(this)
     com.portal.pebblebridge.muse.Speaker.init(this)
     com.portal.pebblebridge.home.History.init(this)
@@ -160,6 +161,7 @@ class BridgeService : Service() {
       if (wifiLock?.isHeld == true) wifiLock?.release()
     } catch (_: Exception) {}
 
+    com.portal.pebblebridge.muse.MuseErrorReporter.markCleanShutdown()
     super.onDestroy()
   }
 

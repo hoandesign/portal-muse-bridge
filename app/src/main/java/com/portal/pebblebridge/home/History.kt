@@ -50,16 +50,27 @@ object History {
   private val _entries = MutableStateFlow<List<HistoryEntry>>(emptyList())
   val entries: StateFlow<List<HistoryEntry>> = _entries.asStateFlow()
   private var file: File? = null
+  private val fileLock = Any()
+  @Volatile private var wipeEpoch = 0L
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   fun init(context: Context) {
     if (file != null) return
     val f = File(context.applicationContext.filesDir, "history.json")
     file = f
-    _entries.value = runCatching { if (f.exists()) decode(f.readText()) else emptyList() }
-      .onFailure { Log.w(TAG, "history unreadable; starting fresh", it) }
-      .getOrDefault(emptyList())
-    _entries.drop(1).debounce(500).onEach { list -> runCatching { f.writeText(encode(list)) } }.launchIn(scope)
+    _entries.value = synchronized(fileLock) {
+      runCatching { if (f.exists()) decode(f.readText()) else emptyList() }
+        .onFailure { Log.w(TAG, "history unreadable; starting fresh", it) }
+        .getOrDefault(emptyList())
+    }
+    _entries.drop(1).debounce(500).onEach { list ->
+      synchronized(fileLock) {
+        val current = _entries.value
+        runCatching {
+          if (list.isEmpty() || current.isEmpty()) f.delete() else f.writeText(encode(list))
+        }
+      }
+    }.launchIn(scope)
   }
 
   fun add(entry: HistoryEntry) = _entries.update { (listOf(entry) + it.filterNot { e -> e.id == entry.id }).take(MAX) }
@@ -74,6 +85,15 @@ object History {
     list.count { !it.played && it.answer.isNotBlank() }
 
   fun clear() { _entries.value = emptyList() }
+
+  /** Immediately clears in-memory entries and deletes `history.json` (used on unpair/wipe). */
+  fun wipeNow() {
+    synchronized(fileLock) {
+      wipeEpoch += 1L
+      _entries.value = emptyList()
+      runCatching { file?.delete() }
+    }
+  }
 
   fun encode(list: List<HistoryEntry>): String = JSONArray().apply {
     list.forEach {

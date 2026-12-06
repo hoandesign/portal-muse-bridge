@@ -65,6 +65,17 @@ class LiveVoiceCall(
     internal fun advancePlaybackEndMs(currentEndMs: Long, nowMs: Long, durationMs: Long): Long =
       maxOf(currentEndMs, nowMs) + durationMs
 
+    /** Builds the voice call start record without a wearable device class (upstream #580, #587). */
+    internal fun buildCallStartMessage(callId: String, deviceId: String, threadId: String?): JSONObject =
+      JSONObject().apply {
+        put("type", "hatch.voice.call.start")
+        put("call_id", callId)
+        put("device_id", deviceId)
+        put("call_media_type", "audio")
+        put("proactive_greeting_enabled", false)
+        threadId?.takeIf { it.isNotBlank() }?.let { put("thread_id", it) }
+      }
+
     /** Extracts validated PCM16LE 24 kHz mono bytes from a `/voice/realtime` NDJSON event. */
     fun audioFromEvent(event: JSONObject): ByteArray? {
       val kind = event.optString("type", "")
@@ -180,15 +191,7 @@ class LiveVoiceCall(
       stream = handle
       if (stopped.get()) throw CancellationException("Call cancelled before start")
 
-      val startMsg = JSONObject().apply {
-        put("type", "hatch.voice.call.start")
-        put("call_id", callId)
-        put("device", "mcu-wearable")
-        put("device_id", deviceId)
-        put("call_media_type", "audio")
-        put("proactive_greeting_enabled", false)
-        activeThreadId?.let { put("thread_id", it) }
-      }
+      val startMsg = buildCallStartMessage(callId, deviceId, activeThreadId)
       admissionSent = true
       if (!sendEvent(startMsg)) {
         throw IOException("Failed to send hatch.voice.call.start")
@@ -235,6 +238,7 @@ class LiveVoiceCall(
       (halfDuplex && System.currentTimeMillis() < playbackEndMs + SETTLE_MS)
 
   private fun handleIncomingBytes(chunk: ByteArray) {
+    if (stopped.get()) return
     val lines = try {
       lineBuffer.feed(chunk)
     } catch (e: Exception) {

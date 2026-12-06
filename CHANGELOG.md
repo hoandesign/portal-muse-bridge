@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Upstream `muse-gadget-sdk` alignment & security/reliability improvements:**
+  - **Live Call reliability (`#580`, `#587`):** omitted `device: "mcu-wearable"` from Live Voice (`/voice/realtime`) and Live Video (`/voice/calls/join`) call admissions so Muse uses its default call profile and stops dropping opening speech.
+  - **Server host allowlist & same-origin redirects (`#507`, `#565`, `#570`, `#574`):** added `MuseServerHosts` (`https://api.muse.ai`, `https://hatch-api.meta.ai`, `hatch.metaaivm.com`) rejecting unknown hosts on BLE `provision_v2` with `error_invalid_host` before saving credentials, and added `MuseHttp` / `SameOriginRedirectInterceptor` enforcing at most 5 same-origin redirects (no cross-origin token leaks, no `POST`->`GET` downgrades, bracketed host spoof rejection).
+  - **Muse name from Gadget API (`#501`):** fetches `GET /api/gadget/me` on `NoiseServiceType.GADGET` after registration (`BridgeRepository.museName`, `/health`, Settings Status, Live Call UI, and ASCII-safe pixel bubble labels).
+  - **Privacy-safe crash reporting (`#506`, `#518`):** `MuseErrorReporter` records unhandled exception type and source `File:line in method` locally (never messages, logs, paths, or IDs; toggleable in **Settings → Muse**), sends one `link.error_report` after next registration, and wipes on unpair.
+  - **Widget marker filtering & reachability UX (`#509`, `#577`, `#495`):** `WidgetMarkerFilter` strips `[[hatch_widget:...]]` markers across streaming chat, speech, display bubbles, and call transcripts; Home screen shows `CAN'T REACH MUSE` while paired link is in error and auto-clears stale failed-note captions once Muse reconnects.
+  - **Full owner-data wipe on unpair/reset (`#589`, `#595`):** `OwnerDataWiper` clears Muse credentials, `History`, `Timers`, Muse-installed mini-apps, all `.state.json` files, and crash records on `link.unpaired` / `node.unpaired` or via **Unpair & Wipe Muse** in **Settings → Status**.
 - **On-device "Hey Muse" wake word (hands-free):**
   - Runs Meta's official Apache-2.0 `hey_muse.pte` (23.5 KB streaming int8 MixedNet) locally on Android (`arm64-v8a` + `armeabi-v7a`) via ExecuTorch + ESP-NN + TFLite Microfrontend (`scripts/build-wakeword-android.sh`, `wakeword_jni.c`).
   - Opt-in toggle and **Low / Default / High** sensitivity selector in **Settings → Muse → Talk to Muse** (`WakeWordEngine`, `WakeWordStateMachine`). Zero audio leaves the Portal until "Hey Muse" is heard and speech follows within 2.5 s; captured 16 kHz WAV voice notes route directly to your configured Muse **side chat** (`museSessionId`).

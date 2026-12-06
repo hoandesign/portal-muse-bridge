@@ -45,8 +45,8 @@ class MuseLinkClient(
 
   companion object {
     private const val TAG = "MuseLinkClient"
-    private const val DEFAULT_NOISE_HOST = "hatch.metaaivm.com"
     const val CONTROL_PATH = "/api/gadget/control"
+    const val GADGET_ME_PATH = "/api/gadget/me"
     const val CONTROL_SERVICE = NoiseServiceType.GADGET
     private const val APP_ID = "musegadget"
     private const val BODY_CHUNK = 16 * 1024
@@ -66,6 +66,7 @@ class MuseLinkClient(
       .pingInterval(20, TimeUnit.SECONDS)
       .minWebSocketMessageToCompress(Long.MAX_VALUE) // Noise frames are ciphertext (upstream #317)
       .retryOnConnectionFailure(true)
+      .withSameOriginRedirects()
       .build()
   }
 
@@ -75,6 +76,8 @@ class MuseLinkClient(
   @Volatile
   private var activeWebSocket: WebSocket? = null
   private var loopJob: Job? = null
+  @Volatile
+  private var postRegisterJob: Job? = null
   private val isRunning = AtomicBoolean(false)
   private val reconnectTrigger = Channel<Unit>(Channel.CONFLATED)
   /** Whether the last fetch_vms ended with the device token rejected (401/403). */
@@ -129,6 +132,19 @@ class MuseLinkClient(
   private fun setLinkState(state: LinkState) {
     _linkState.value = state
     BridgeRepository.updateMuseLinkState(state)
+    when (state) {
+      LinkState.ERROR -> {
+        if (BridgeRepository.config.value.museAccessToken.isNotBlank()) {
+          BridgeRepository.updateMuseUnreachable(true)
+        }
+      }
+      LinkState.DISCONNECTED -> {
+        if (BridgeRepository.config.value.museAccessToken.isBlank()) {
+          BridgeRepository.updateMuseUnreachable(false, recovered = false)
+        }
+      }
+      else -> Unit
+    }
   }
 
   /** Drops the connection so the loop reconnects and re-registers (e.g. new command list). */
@@ -138,6 +154,18 @@ class MuseLinkClient(
 
   fun triggerReconnect() {
     reconnectTrigger.trySend(Unit)
+  }
+
+  fun onUnpaired() {
+    val ws = synchronized(sendLock) {
+      postRegisterJob?.cancel()
+      postRegisterJob = null
+      activeWebSocket
+    }
+    router.closeAll()
+    runCatching { ws?.close(1000, "unpaired") }
+    BridgeRepository.updateMuseUnreachable(false, recovered = false)
+    triggerReconnect()
   }
 
   fun start() {
@@ -179,6 +207,8 @@ class MuseLinkClient(
       subscribeStreamId = -1
       subscribeOpen = false
       registerId = ""
+      postRegisterJob?.cancel()
+      postRegisterJob = null
     }
     failPendingRequests()
     return true
@@ -201,6 +231,8 @@ class MuseLinkClient(
 
   private fun closeWebSocket() {
     val ws = synchronized(sendLock) {
+      postRegisterJob?.cancel()
+      postRegisterJob = null
       val current = activeWebSocket
       activeWebSocket = null
       noiseTransport = null
@@ -238,6 +270,9 @@ class MuseLinkClient(
         setLinkState(LinkState.FETCHING_VM)
         Log.i(TAG, "Fetching VMs from Meta cloud (token length=${token.length})")
         val vm = fetchVm(config)
+        if (BridgeRepository.config.value.museAccessToken.isBlank()) {
+          continue
+        }
         if (vm == null) {
           // A rejected token only changes once a refresh can go out (or the device is re-paired,
           // which fires reconnectTrigger), so polling fetch_vms sooner just burns rate limit.
@@ -265,6 +300,7 @@ class MuseLinkClient(
           if (registered) {
             backoffMs = 2000L // Reset backoff only after link.register succeeded
           }
+          registered = false
         }
       } catch (e: Exception) {
         Log.w(TAG, "Exception in link client loop", e)
@@ -282,11 +318,7 @@ class MuseLinkClient(
   }
 
   suspend fun fetchVm(config: BridgeConfig, allowRefreshRetry: Boolean = true): VmInfo? = withContext(Dispatchers.IO) {
-    val root = if (config.museApiUrl.startsWith("https://hatch-api.meta.ai")) {
-      "https://api.muse.ai"
-    } else {
-      config.museApiUrl.trimEnd('/')
-    }
+    val root = MuseServerHosts.apiRoot(config.museApiUrl)
     val url = "$root/fetch_vms"
     val req = Request.Builder()
       .url(url)
@@ -309,7 +341,11 @@ class MuseLinkClient(
         }
 
         if (!resp.isSuccessful) {
-          Log.w(TAG, "fetch_vms failed: HTTP ${resp.code} ${resp.body?.string()}")
+          if (resp.code in 300..399) {
+            Log.w(TAG, "fetch_vms failed: HTTP ${resp.code} (redirect not followed)")
+          } else {
+            Log.w(TAG, "fetch_vms failed: HTTP ${resp.code} ${resp.body?.string()?.take(200)}")
+          }
           return@withContext null
         }
         val text = resp.body?.string().orEmpty()
@@ -344,7 +380,7 @@ class MuseLinkClient(
   ) {
     // Like the SDK's service.py: always the pairing's noise_host (or the default),
     // never vm_ws_url, whose per-VM hostname does not resolve.
-    val host = BridgeRepository.config.value.museNoiseHost.ifBlank { DEFAULT_NOISE_HOST }
+    val host = MuseServerHosts.noiseHost(BridgeRepository.config.value.museNoiseHost)
     val wsUrl = "wss://$host/v1/noise?vm_id=${java.net.URLEncoder.encode(vm.vmId, "UTF-8")}&app_id=hatch-web"
 
     Log.i(TAG, "Connecting WebSocket to $wsUrl")
@@ -497,8 +533,15 @@ class MuseLinkClient(
       val sid = controlStreamId
       if (sid <= 0L) return ControlSendResult.NOT_CONNECTED
       return try {
-        transport.encryptBodyChunk(sid, prefixed, service = CONTROL_SERVICE).forEach { ws.send(it.toByteString()) }
-        ControlSendResult.SENT
+        val sentAll = transport.encryptBodyChunk(sid, prefixed, service = CONTROL_SERVICE)
+          .all { ws.send(it.toByteString()) }
+        if (!sentAll) {
+          Log.w(TAG, "WebSocket rejected control frame; closing session")
+          ws.close(1008, "control send failed")
+          ControlSendResult.FAILED
+        } else {
+          ControlSendResult.SENT
+        }
       } catch (e: Exception) {
         Log.e(TAG, "Failed to encrypt/send control message", e)
         ws.close(1008, "control send failed")
@@ -506,6 +549,9 @@ class MuseLinkClient(
       }
     }
   }
+
+  private fun JSONObject.optNonNullString(key: String): String =
+    if (isNull(key)) "" else optString(key, "")
 
   private fun jsonHeaders(vararg extra: NoiseHeader) = listOf(
     NoiseHeader("Content-Type", "application/json"),
@@ -541,6 +587,7 @@ class MuseLinkClient(
     registerId: String = "",
     subscribeStreamId: Long = -1L,
   ) {
+    transport.ensureMinStreamId(maxOf(1L, maxOf(controlStreamId, subscribeStreamId) + 1L))
     synchronized(sendLock) {
       activeWebSocket = ws
       noiseTransport = transport
@@ -646,9 +693,11 @@ class MuseLinkClient(
 
   /** Processes one control message. Returns `false` if the session is being closed and trailing messages should stop. */
   private fun handleControl(m: JSONObject): Boolean {
-    val method = m.optString("method")
+    val method = m.optNonNullString("method")
+    val id = m.optNonNullString("id")
+    val event = m.optNonNullString("event")
     when {
-      m.optString("id") == registerId && registerId.isNotEmpty() && method.isEmpty() -> {
+      id == registerId && registerId.isNotEmpty() && method.isEmpty() -> {
         val err = m.opt("error")
         val hasError = err != null && err != JSONObject.NULL && err != false && (err !is String || err.isNotEmpty())
         val rejected = hasError || m.opt("ok") == false
@@ -657,19 +706,85 @@ class MuseLinkClient(
           activeWebSocket?.close(1000, "link.register rejected")
           return false
         } else {
+          val first = !registered
           registered = true
+          BridgeRepository.updateMuseUnreachable(false, recovered = true)
           Log.i(TAG, "Registered with Muse (reply keys: ${m.keys().asSequence().toList()}, result: ${m.optJSONObject("result")?.keys()?.asSequence()?.toList()})")
+          if (first) {
+            synchronized(sendLock) {
+              val sessionWs = activeWebSocket
+              postRegisterJob?.cancel()
+              postRegisterJob = if (sessionWs != null) {
+                scope.launch(Dispatchers.IO) {
+                  val crashMsg = MuseErrorReporter.pendingControlMessage()
+                  if (crashMsg != null && sendControl(sessionWs, crashMsg) == ControlSendResult.SENT) {
+                    MuseErrorReporter.markSent()
+                    Log.i(TAG, "Reported previous crash to Muse")
+                  }
+                  readMuseName(sessionWs)
+                }
+              } else {
+                null
+              }
+            }
+          }
         }
       }
-      m.optString("event") in setOf("link.unpaired", "node.unpaired") -> {
-        Log.w(TAG, "Muse removed this device (${m.optString("event")})")
-        activeWebSocket?.close(1000, "unpaired")
+      event in setOf("link.unpaired", "node.unpaired") -> {
+        Log.w(TAG, "Muse removed this device ($event)")
+        val ws = synchronized(sendLock) {
+          postRegisterJob?.cancel()
+          postRegisterJob = null
+          activeWebSocket
+        }
+        router.closeAll()
+        runCatching { ws?.close(1000, "unpaired") }
+        com.portal.pebblebridge.state.OwnerDataWiper.wipeMusePairingAndOwnerData(clearDeveloperSdkToken = false)
         return false
       }
-      method == "link.invoke" && m.optString("id").isNotEmpty() ->
-        runInvoke(m.optString("id"), m.optString("command"), m.optJSONObject("params"))
+      method == "link.invoke" && id.isNotEmpty() ->
+        runInvoke(id, m.optNonNullString("command"), m.optJSONObject("params"))
     }
     return true
+  }
+
+  internal suspend fun readMuseName(expectedWs: WebSocket? = activeWebSocket) {
+    val startEpoch = BridgeRepository.pairingEpoch
+    if (expectedWs !== activeWebSocket) return
+    try {
+      val result = requestJson(
+        verb = "GET",
+        path = GADGET_ME_PATH,
+        extraHeaders = listOf(
+          NoiseHeader("x-request-id", UUID.randomUUID().toString()),
+          NoiseHeader("x-app-id", APP_ID),
+        ),
+        service = NoiseServiceType.GADGET,
+        timeoutMs = 10_000L,
+      )
+      val (status, body) = result.getOrElse { exc ->
+        Log.w(TAG, "Could not read Muse's name: ${exc.javaClass.simpleName}")
+        return
+      }
+      if (status !in 200..299) {
+        Log.w(TAG, "Could not read Muse's name: HTTP $status")
+        return
+      }
+      if (expectedWs !== activeWebSocket || BridgeRepository.pairingEpoch != startEpoch) return
+      val res = JSONObject(body).optJSONObject("result")
+      val rawName = if (res == null || res.isNull("muse_name")) "" else res.optString("muse_name", "")
+      val clean = BridgeRepository.sanitizeMuseName(rawName)
+      if (clean != null) {
+        BridgeRepository.setMuseName(clean)
+        Log.i(TAG, "The Muse is called $clean")
+      } else {
+        Log.w(TAG, "The VM's reply carried no name for the Muse")
+      }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "Could not read Muse's name: ${e.javaClass.simpleName}")
+    }
   }
 
   /** A command from a turn started by this device arrives on the chat stream instead (hey-muse). */
@@ -849,37 +964,37 @@ class MuseLinkClient(
       }
       addAll(extraHeaders)
     }
+    val payload = body?.takeIf { it.isNotEmpty() }
     val request = PendingRequest()
     val sid = synchronized(sendLock) {
       if (ws !== activeWebSocket || transport !== noiseTransport) {
         return@withContext Result.failure(IOException("Noise session changed"))
       }
-      val hasBody = body != null && body.isNotEmpty()
       val (sid, frames) = transport.startStreamRequest(
         method = verb,
         path = path,
         headers = headers,
         service = service,
         body = ByteArray(0),
-        endBody = !hasBody,
+        endBody = payload == null,
       )
       pendingRequests[sid] = request
       if (!frames.all { ws.send(it.toByteString()) }) {
         pendingRequests.remove(sid)
         return@withContext Result.failure(IOException("WebSocket send failed for $verb $path"))
       }
-      if (hasBody && body != null) {
+      if (payload != null) {
         var start = 0
         do {
-          val end = minOf(body.size, start + BODY_CHUNK)
-          val ok = transport.encryptBodyChunk(sid, body.copyOfRange(start, end), endBody = end == body.size, service = service)
+          val end = minOf(payload.size, start + BODY_CHUNK)
+          val ok = transport.encryptBodyChunk(sid, payload.copyOfRange(start, end), endBody = end == payload.size, service = service)
             .all { ws.send(it.toByteString()) }
           if (!ok) {
             pendingRequests.remove(sid, request)
             return@withContext Result.failure(IOException("WebSocket send failed for $verb $path body"))
           }
           start = end
-        } while (start < body.size)
+        } while (start < payload.size)
       }
       sid
     }

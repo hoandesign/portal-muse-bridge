@@ -144,4 +144,38 @@ class PortalInvariantsTest {
       violations.isEmpty(),
     )
   }
+
+  @Test
+  fun liveCallsMustOmitMcuWearableDeviceClass() {
+    // Upstream #580 / #587: sending device="mcu-wearable" on live calls drops opening speech.
+    val callFiles = listOf(
+      File(mainKotlinDir(), "call/LiveVoiceCall.kt"),
+      File(mainKotlinDir(), "call/LiveVideoCall.kt"),
+    )
+    for (file in callFiles) {
+      assertTrue("${file.name} must exist", file.isFile)
+      val code = stripComments(file.readText())
+      assertFalse(
+        "${file.name}: live call admissions must omit mcu-wearable device class (upstream #580, #587)",
+        code.contains("mcu-wearable"),
+      )
+    }
+  }
+
+  @Test
+  fun tokenClientsMustDisableUncheckedAutoRedirects() {
+    // Upstream #565 / #570 / #574: token-bearing OkHttp clients must use withSameOriginRedirects().
+    val clientFiles = listOf(
+      File(mainKotlinDir(), "muse/MuseLinkClient.kt"),
+      File(mainKotlinDir(), "muse/MuseDeliveryClient.kt"),
+    )
+    for (file in clientFiles) {
+      assertTrue("${file.name} must exist", file.isFile)
+      val code = stripComments(file.readText())
+      assertTrue(
+        "${file.name}: OkHttpClient must enable withSameOriginRedirects() so tokens never redirect cross-origin",
+        code.contains("withSameOriginRedirects()"),
+      )
+    }
+  }
 }

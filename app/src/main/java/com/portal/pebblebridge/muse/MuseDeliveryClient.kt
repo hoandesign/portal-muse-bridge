@@ -30,6 +30,7 @@ class MuseDeliveryClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .withSameOriginRedirects()
         .build()
   }
 
@@ -75,22 +76,36 @@ class MuseDeliveryClient(
       }
 
       // 3. Custom REST endpoint support (for self-hosted or testing webhook servers)
-      val isCustomEndpoint = !config.museApiUrl.startsWith("https://hatch-api.meta.ai") &&
-                             !config.museApiUrl.startsWith("https://api.muse.ai")
-      if (isCustomEndpoint && config.museSdkToken.isNotBlank()) {
-        val result = executeDelivery(note, config, config.museSdkToken)
-        if (result.isFailure && config.museRefreshToken.isNotBlank()) {
-          val ex = result.exceptionOrNull()
-          if (ex is IOException && ex.message?.contains("401") == true) {
-            val effectiveDeviceId = deviceId.ifBlank { BridgeRepository.nodeId }
-            val refreshResult = refreshAccessToken(config, effectiveDeviceId)
-            if (refreshResult.isSuccess) {
-              val newAccessToken = refreshResult.getOrThrow()
-              return@withContext executeDelivery(note, BridgeRepository.config.value, newAccessToken)
+      val isCustomEndpoint = config.museApiUrl.isNotBlank() &&
+                             !MuseServerHosts.apiAllowed(config.museApiUrl)
+      if (isCustomEndpoint) {
+        if (!MuseServerHosts.allowCustomHostsForTesting && config.museAccessToken.isNotBlank()) {
+          return@withContext Result.failure(
+            IOException("Refusing to deliver Muse notes to unallowlisted endpoint")
+          )
+        }
+        val tokenToUse = if (MuseServerHosts.allowCustomHostsForTesting) {
+          config.effectiveMuseToken
+        } else {
+          config.developerSdkToken
+        }
+        if (tokenToUse.isNotBlank()) {
+          val result = executeDelivery(note, config, tokenToUse)
+          if (MuseServerHosts.allowCustomHostsForTesting &&
+              result.isFailure &&
+              config.museRefreshToken.isNotBlank()) {
+            val ex = result.exceptionOrNull()
+            if (ex is IOException && ex.message?.contains("401") == true) {
+              val effectiveDeviceId = deviceId.ifBlank { BridgeRepository.nodeId }
+              val refreshResult = refreshAccessToken(config, effectiveDeviceId)
+              if (refreshResult.isSuccess) {
+                val newAccessToken = refreshResult.getOrThrow()
+                return@withContext executeDelivery(note, BridgeRepository.config.value, newAccessToken)
+              }
             }
           }
+          return@withContext result
         }
-        return@withContext result
       }
 
       // 4. If tokens exist but cloud link is offline
@@ -161,6 +176,7 @@ class MuseDeliveryClient(
     if (refreshToken.isBlank()) {
       return@withContext Result.failure(IllegalStateException("No refresh token available"))
     }
+    val startEpoch = BridgeRepository.pairingEpoch
     val waitMs = RefreshGate.tryAcquire()
     if (waitMs > 0) {
       Log.i(TAG, "Token refresh deferred ${waitMs / 1000}s (rate pacing)")
@@ -168,11 +184,7 @@ class MuseDeliveryClient(
     }
     try {
       val rawRefresh = refreshToken.substringAfterLast(":")
-      val root = if (config.museApiUrl.startsWith("https://hatch-api.meta.ai")) {
-        "https://api.muse.ai"
-      } else {
-        config.museApiUrl.trim().trimEnd('/')
-      }
+      val root = MuseServerHosts.apiRoot(config.museApiUrl)
       val url = "$root/device_token/refresh"
 
       val body = JSONObject().apply {
@@ -192,7 +204,7 @@ class MuseDeliveryClient(
 
       httpClient.newCall(request).execute().use { response ->
         if (!response.isSuccessful) {
-          if (isSamePairing(BridgeRepository.config.value, refreshToken)) {
+          if (isSamePairing(BridgeRepository.config.value, refreshToken, startEpoch)) {
             RefreshGate.onFailure(RefreshGate.parseRetryAfterMs(response.header("Retry-After")))
           }
           val errBody = response.body?.string().orEmpty().take(200)
@@ -212,7 +224,7 @@ class MuseDeliveryClient(
         val newRefresh = payload.optString("refresh_token")
         if (newAccess.isNotBlank()) {
           val latest = BridgeRepository.config.value
-          if (isSamePairing(latest, refreshToken)) {
+          if (isSamePairing(latest, refreshToken, startEpoch)) {
             BridgeRepository.updateConfig(
               latest.copy(
                 museAccessToken = newAccess,
@@ -229,7 +241,7 @@ class MuseDeliveryClient(
               ?: Result.failure(IOException("Stale token refresh superseded by newer pairing"))
           }
         } else {
-          if (isSamePairing(BridgeRepository.config.value, refreshToken)) {
+          if (isSamePairing(BridgeRepository.config.value, refreshToken, startEpoch)) {
             RefreshGate.onFailure()
           }
           Log.w(TAG, "Token refresh response missing access_token")
@@ -237,7 +249,7 @@ class MuseDeliveryClient(
         }
       }
     } catch (e: Exception) {
-      if (isSamePairing(BridgeRepository.config.value, refreshToken)) {
+      if (isSamePairing(BridgeRepository.config.value, refreshToken, startEpoch)) {
         RefreshGate.onFailure()
       }
       Log.w(TAG, "Token refresh failed: ${e.javaClass.simpleName}: ${e.message}")
@@ -245,7 +257,12 @@ class MuseDeliveryClient(
     }
   }
 
-  private fun isSamePairing(latest: BridgeConfig, attemptedRefresh: String): Boolean {
+  private fun isSamePairing(
+    latest: BridgeConfig,
+    attemptedRefresh: String,
+    startEpoch: Long,
+  ): Boolean {
+    if (BridgeRepository.pairingEpoch != startEpoch) return false
     val latestRefresh = latest.museRefreshToken.trim()
     return latestRefresh == attemptedRefresh || (latestRefresh.isBlank() && latest.museAccessToken.isBlank())
   }

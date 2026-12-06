@@ -79,6 +79,8 @@ fun LiveCallOverlay() {
   val call by LiveCallManager.state.collectAsState()
   if (call.phase == LiveCallPhase.IDLE) return
 
+  val museName by com.portal.pebblebridge.state.BridgeRepository.museName.collectAsState()
+  val displayMuse = museName ?: "Muse"
   val context = LocalContext.current
   val view = LocalView.current
 
@@ -108,7 +110,7 @@ fun LiveCallOverlay() {
 
   // Floating draggable Picture-in-Picture mode (lets user interact with Home / Mini-Apps underneath)
   if (call.minimized && call.phase != LiveCallPhase.ERROR) {
-    FloatingCallPip(call = call, elapsedText = elapsedText)
+    FloatingCallPip(call = call, displayMuse = displayMuse, elapsedText = elapsedText)
     return
   }
 
@@ -143,9 +145,11 @@ fun LiveCallOverlay() {
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.semantics {
-          contentDescription = "Call status: ${call.statusText.ifBlank { call.phase.name }}"
-        },
+        modifier = Modifier
+          .weight(1f, fill = false)
+          .semantics {
+            contentDescription = "Call status: ${call.statusText.ifBlank { call.phase.name }}"
+          },
       ) {
         val dotColor = when (call.phase) {
           LiveCallPhase.ACTIVE -> Color(0xFF34D399)
@@ -154,10 +158,13 @@ fun LiveCallOverlay() {
         }
         Box(modifier = Modifier.size(10.dp).background(dotColor, CircleShape))
         Text(
-          text = if (call.mode == LiveCallMode.VIDEO) "Muse Live Video Call" else "Muse Live Voice Call",
+          text = if (call.mode == LiveCallMode.VIDEO) "$displayMuse Live Video Call" else "$displayMuse Live Voice Call",
           color = Color.White,
           fontSize = 16.sp,
           fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f, fill = false),
         )
         Box(
           modifier = Modifier
@@ -289,6 +296,7 @@ fun LiveCallOverlay() {
         // Right: Live Transcript panel
         TranscriptPanel(
           turns = call.transcript,
+          displayMuse = displayMuse,
           emptyHint = if (call.muted) "Microphone is muted" else "Live transcript will appear here as you talk…",
           modifier = Modifier
             .weight(0.58f)
@@ -313,6 +321,7 @@ fun LiveCallOverlay() {
         )
         TranscriptPanel(
           turns = call.transcript,
+          displayMuse = displayMuse,
           emptyHint = "Speak naturally — live transcript appears here…",
           modifier = Modifier
             .fillMaxWidth()
@@ -376,6 +385,7 @@ fun LiveCallOverlay() {
 @Composable
 private fun TranscriptPanel(
   turns: List<TranscriptTurn>,
+  displayMuse: String,
   emptyHint: String,
   modifier: Modifier = Modifier,
 ) {
@@ -427,7 +437,7 @@ private fun TranscriptPanel(
               .padding(horizontal = 14.dp, vertical = 10.dp),
           ) {
             Text(
-              text = if (isUser) "You" else "Muse",
+              text = if (isUser) "You" else displayMuse,
               color = if (isUser) Color(0xFF7DD3FC) else Color(0xFF6EE7B7),
               fontSize = 12.sp,
               fontWeight = FontWeight.Bold,
@@ -449,6 +459,7 @@ private fun TranscriptPanel(
 @Composable
 private fun FloatingCallPip(
   call: LiveCallUiState,
+  displayMuse: String,
   elapsedText: String,
 ) {
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -585,6 +596,7 @@ private fun FloatingCallPip(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Row(
+              modifier = Modifier.weight(1f, fill = false),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -594,10 +606,12 @@ private fun FloatingCallPip(
                   .background(if (call.muted) Color(0xFFFBBF24) else Color(0xFF34D399), CircleShape),
               )
               Text(
-                text = "Muse Voice",
+                text = "$displayMuse Voice",
                 color = Color.White,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
             }
             Text(

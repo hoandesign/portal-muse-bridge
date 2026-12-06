@@ -292,4 +292,40 @@ class LiveCallProtocolTest {
     }
     assertEquals("50 x 20ms frames must advance playback tail by exactly 1000ms (no SETTLE drift)", t0 + 1_000L, endMs)
   }
+
+  @Test
+  fun callAdmissionsOmitMcuWearableDeviceClassPerUpstream580And587() {
+    val voiceWithThread = LiveVoiceCall.buildCallStartMessage(
+      callId = "call-1",
+      deviceId = "gadget-e1890c",
+      threadId = "thread-42",
+    )
+    assertFalse("Voice call start must not include device class", voiceWithThread.has("device"))
+    assertEquals("hatch.voice.call.start", voiceWithThread.getString("type"))
+    assertEquals("call-1", voiceWithThread.getString("call_id"))
+    assertEquals("gadget-e1890c", voiceWithThread.getString("device_id"))
+    assertEquals("audio", voiceWithThread.getString("call_media_type"))
+    assertFalse(voiceWithThread.getBoolean("proactive_greeting_enabled"))
+    assertEquals("thread-42", voiceWithThread.getString("thread_id"))
+
+    val voiceMain = LiveVoiceCall.buildCallStartMessage("call-2", "homelink-112233", "   ")
+    assertFalse(voiceMain.has("device"))
+    assertFalse(voiceMain.has("thread_id"))
+
+    val videoJoin = com.portal.pebblebridge.call.LiveVideoCall.buildJoinBody(
+      payloadB64 = "AQID",
+      callId = "vcall-1",
+      deviceId = "gadget-e1890c",
+      enableMediaToCosmos = true,
+      threadId = "thread-99",
+    )
+    assertFalse("Video call join must not include device class", videoJoin.has("device"))
+    assertEquals("AQID", videoJoin.getString("payload_b64"))
+    assertEquals("vcall-1", videoJoin.getString("call_id"))
+    assertEquals("video", videoJoin.getString("call_media_type"))
+    assertEquals("gadget-e1890c", videoJoin.getString("device_id"))
+    assertFalse(videoJoin.getBoolean("proactive_greeting_enabled"))
+    assertTrue(videoJoin.getBoolean("enable_media_to_cosmos"))
+    assertEquals("thread-99", videoJoin.getString("thread_id"))
+  }
 }

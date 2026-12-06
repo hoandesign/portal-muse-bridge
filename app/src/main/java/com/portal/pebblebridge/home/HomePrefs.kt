@@ -41,6 +41,8 @@ data class HomeSettings(
   val wakeWordEnabled: Boolean = false,
   /** Wake-word sensitivity: 0 = Low (0.26), 1 = Default (0.22), 2 = High (0.13). */
   val wakeWordSensitivity: Int = 1,
+  /** Send anonymized crash type and source location to Muse after an unexpected crash. */
+  val errorReportingEnabled: Boolean = true,
 )
 
 object HomePrefs {
@@ -64,6 +66,7 @@ object HomePrefs {
   private const val K_AUTOPLAY = "auto_play"
   private const val K_WAKE_WORD = "wake_word_enabled"
   private const val K_WAKE_SENSITIVITY = "wake_word_sensitivity"
+  private const val K_ERROR_REPORT = "error_reporting_enabled"
 
   val BUBBLE_CHOICES = listOf(15, 30, 60, 120, 300)
 
@@ -96,6 +99,7 @@ object HomePrefs {
       autoPlay = p.getBoolean(K_AUTOPLAY, d.autoPlay),
       wakeWordEnabled = p.getBoolean(K_WAKE_WORD, d.wakeWordEnabled),
       wakeWordSensitivity = p.getInt(K_WAKE_SENSITIVITY, d.wakeWordSensitivity).coerceIn(0, 2),
+      errorReportingEnabled = p.getBoolean(K_ERROR_REPORT, d.errorReportingEnabled),
     )
   }
 
@@ -122,6 +126,7 @@ object HomePrefs {
       putBoolean(K_AUTOPLAY, s.autoPlay)
       putBoolean(K_WAKE_WORD, s.wakeWordEnabled)
       putInt(K_WAKE_SENSITIVITY, s.wakeWordSensitivity.coerceIn(0, 2))
+      putBoolean(K_ERROR_REPORT, s.errorReportingEnabled)
       apply()
     }
   }

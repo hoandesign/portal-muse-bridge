@@ -170,6 +170,7 @@ class McpHttpServer(
           put("service", "Portal Pebble Muse Bridge")
           put("port", port)
           put("notesReceived", BridgeRepository.serverStatus.value.totalNotesReceived)
+          put("museName", BridgeRepository.museName.value ?: JSONObject.NULL)
           put(
             "anilistEndpoints",
             JSONObject()

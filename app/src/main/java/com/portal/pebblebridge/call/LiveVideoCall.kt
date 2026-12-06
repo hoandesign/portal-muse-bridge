@@ -44,6 +44,23 @@ class LiveVideoCall(
     private const val MEDIA_STALL_TIMEOUT_MS = 30_000L
     private const val IDLE_TIMEOUT_MS = 30 * 60_000L
     private const val OVERALL_TIMEOUT_MS = 60 * 60_000L
+
+    /** Builds the video call JOIN payload without a wearable device class (upstream #587). */
+    internal fun buildJoinBody(
+      payloadB64: String,
+      callId: String,
+      deviceId: String,
+      enableMediaToCosmos: Boolean,
+      threadId: String?,
+    ): JSONObject = JSONObject().apply {
+      put("payload_b64", payloadB64)
+      put("call_id", callId)
+      put("call_media_type", "video")
+      put("device_id", deviceId)
+      put("proactive_greeting_enabled", false)
+      put("enable_media_to_cosmos", enableMediaToCosmos)
+      threadId?.takeIf { it.isNotBlank() }?.let { put("thread_id", it) }
+    }
   }
 
   val callId: String = UUID.randomUUID().toString()
@@ -106,16 +123,13 @@ class LiveVideoCall(
         vipType = vipCode,
         video = true,
       )
-      val joinBody = JSONObject().apply {
-        put("payload_b64", Base64.getEncoder().encodeToString(offer.payload))
-        put("call_id", callId)
-        put("call_media_type", "video")
-        put("device", "mcu-wearable")
-        put("device_id", deviceId)
-        put("proactive_greeting_enabled", false)
-        put("enable_media_to_cosmos", endpoint.optBoolean("enable_media_to_cosmos", false))
-        threadId?.takeIf { it.isNotBlank() }?.let { put("thread_id", it) }
-      }
+      val joinBody = buildJoinBody(
+        payloadB64 = Base64.getEncoder().encodeToString(offer.payload),
+        callId = callId,
+        deviceId = deviceId,
+        enableMediaToCosmos = endpoint.optBoolean("enable_media_to_cosmos", false),
+        threadId = threadId,
+      )
       admissionSent = true
       val joinRes = linkClient.requestJson(
         verb = "POST",

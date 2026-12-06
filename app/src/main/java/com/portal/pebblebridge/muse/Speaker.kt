@@ -105,8 +105,8 @@ object Speaker {
 
   fun looksVietnamese(text: String) = VIETNAMESE.containsMatchIn(text)
 
-  /** Drops Markdown marks and links so they aren't read out. */
-  fun forSpeech(text: String): String = text
+  /** Drops widget markers, Markdown marks, and links so they aren't read out. */
+  fun forSpeech(text: String): String = WidgetMarkerFilter.strip(text)
     .replace(Regex("""\[([^\]]+)]\([^)]*\)"""), "$1")
     .replace(Regex("""https?://\S+"""), "")
     .replace(Regex("""[*_`#>]+"""), "")

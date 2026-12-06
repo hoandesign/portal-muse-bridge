@@ -36,16 +36,23 @@ object Timers {
   private val _timers = MutableStateFlow<List<PortalTimer>>(emptyList())
   val timers: StateFlow<List<PortalTimer>> = _timers.asStateFlow()
   private var file: java.io.File? = null
+  private val fileLock = Any()
 
   /** Loads saved timers/alarms (they survive app restarts) and saves every change. */
   fun init(context: android.content.Context) {
     if (file != null) return
     val f = java.io.File(context.applicationContext.filesDir, "timers.json")
-    file = f
-    _timers.value = runCatching { if (f.exists()) decode(f.readText()) else emptyList() }.getOrDefault(emptyList())
+    synchronized(fileLock) {
+      file = f
+      _timers.value = runCatching { if (f.exists()) decode(f.readText()) else emptyList() }.getOrDefault(emptyList())
+    }
   }
 
-  private fun save() { file?.let { f -> runCatching { f.writeText(encode(_timers.value)) } } }
+  private fun save() {
+    synchronized(fileLock) {
+      file?.let { f -> runCatching { f.writeText(encode(_timers.value)) } }
+    }
+  }
 
   fun encode(list: List<PortalTimer>): String = org.json.JSONArray().apply {
     list.forEach { put(org.json.JSONObject().put("id", it.id).put("label", it.label).put("endsAt", it.endsAt).put("isAlarm", it.isAlarm)) }
@@ -96,6 +103,14 @@ object Timers {
   }
 
   fun clear() { _timers.value = emptyList(); save() }
+
+  /** Immediately clears in-memory timers/alarms and deletes `timers.json` (used on unpair/wipe). */
+  fun wipeNow() {
+    synchronized(fileLock) {
+      _timers.value = emptyList()
+      runCatching { file?.delete() }
+    }
+  }
 
   /** The next time the clock reads hour:minute, today or tomorrow. */
   fun nextOccurrence(hour: Int, minute: Int, now: Calendar): Long {

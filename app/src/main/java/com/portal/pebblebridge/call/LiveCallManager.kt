@@ -58,32 +58,53 @@ object LiveCallManager {
   private var pendingSurface: Surface? = null
   private val lock = Any()
   private val callSeq = java.util.concurrent.atomic.AtomicLong(0)
+  private val museTranscriptFilters = java.util.concurrent.ConcurrentHashMap<String, com.portal.pebblebridge.muse.WidgetMarkerFilter>()
 
   private fun hasMicPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
   private fun appendTurnDelta(speaker: TranscriptSpeaker, id: String, delta: String) {
+    val phase = _state.value.phase
+    if (phase == LiveCallPhase.IDLE || phase == LiveCallPhase.ENDING) return
     if (delta.isEmpty()) return
+    val visible = if (speaker == TranscriptSpeaker.MUSE) {
+      museTranscriptFilters.computeIfAbsent(id) { com.portal.pebblebridge.muse.WidgetMarkerFilter() }.feed(delta)
+    } else {
+      delta
+    }
+    if (visible.isEmpty()) return
     _state.update { s ->
+      if (s.phase == LiveCallPhase.IDLE || s.phase == LiveCallPhase.ENDING) return@update s
       val list = s.transcript.toMutableList()
       val idx = list.indexOfLast { it.speaker == speaker && it.id == id && !it.isFinal }
       if (idx >= 0) {
         val prev = list[idx]
-        list[idx] = prev.copy(text = (prev.text + delta).takeLast(1200))
+        list[idx] = prev.copy(text = (prev.text + visible).takeLast(1200))
       } else {
-        list.add(TranscriptTurn(id = id, speaker = speaker, text = delta.trimStart(), isFinal = false))
+        list.add(TranscriptTurn(id = id, speaker = speaker, text = visible.trimStart(), isFinal = false))
       }
       s.copy(transcript = list.takeLast(MAX_TRANSCRIPT_TURNS))
     }
   }
 
   private fun finalizeTurn(speaker: TranscriptSpeaker, id: String, fullText: String) {
-    val clean = fullText.trim()
-    if (clean.isEmpty()) return
+    val phase = _state.value.phase
+    if (phase == LiveCallPhase.IDLE || phase == LiveCallPhase.ENDING) return
+    val stripped = if (speaker == TranscriptSpeaker.MUSE) {
+      museTranscriptFilters.remove(id)
+      com.portal.pebblebridge.muse.WidgetMarkerFilter.strip(fullText)
+    } else {
+      fullText
+    }
+    val clean = stripped.trim()
     _state.update { s ->
+      if (s.phase == LiveCallPhase.IDLE || s.phase == LiveCallPhase.ENDING) return@update s
       val list = s.transcript.toMutableList()
       val idx = list.indexOfLast { it.speaker == speaker && it.id == id }
-      if (idx >= 0) {
+      if (clean.isEmpty()) {
+        if (idx < 0) return@update s
+        list[idx] = list[idx].copy(isFinal = true)
+      } else if (idx >= 0) {
         list[idx] = list[idx].copy(text = clean.takeLast(1200), isFinal = true)
       } else {
         list.add(TranscriptTurn(id = id, speaker = speaker, text = clean.takeLast(1200), isFinal = true))
@@ -147,6 +168,7 @@ object LiveCallManager {
             }
           }
           com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
+          museTranscriptFilters.clear()
           if (wasActive && !reason.startsWith("start_failed:")) {
             _state.value = LiveCallUiState(
               mode = LiveCallMode.NONE,
@@ -174,16 +196,23 @@ object LiveCallManager {
           throw e
         }
         if (res.isFailure) {
-          synchronized(lock) {
-            if (activeVoice === call) activeVoice = null
+          val wasCurrent = synchronized(lock) {
+            if (activeVoice === call) {
+              activeVoice = null
+              true
+            } else {
+              false
+            }
           }
           com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
-          _state.value = LiveCallUiState(
-            mode = LiveCallMode.VOICE,
-            phase = LiveCallPhase.ERROR,
-            chatLabel = chatLabel,
-            lastError = res.exceptionOrNull()?.message ?: "Voice call failed",
-          )
+          if (wasCurrent) {
+            _state.value = LiveCallUiState(
+              mode = LiveCallMode.VOICE,
+              phase = LiveCallPhase.ERROR,
+              chatLabel = chatLabel,
+              lastError = res.exceptionOrNull()?.message ?: "Voice call failed",
+            )
+          }
         }
       }
     }
@@ -239,6 +268,7 @@ object LiveCallManager {
             }
           }
           com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
+          museTranscriptFilters.clear()
           if (wasActive && !reason.startsWith("start_failed:")) {
             _state.value = LiveCallUiState(
               mode = LiveCallMode.NONE,
@@ -268,19 +298,24 @@ object LiveCallManager {
           throw e
         }
         if (res.isFailure) {
-          synchronized(lock) {
+          val wasCurrent = synchronized(lock) {
             if (activeVideo === call) {
               activeVideo = null
               MuseLinkClient.chatEventListener = null
+              true
+            } else {
+              false
             }
           }
           com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
-          _state.value = LiveCallUiState(
-            mode = LiveCallMode.VIDEO,
-            phase = LiveCallPhase.ERROR,
-            chatLabel = chatLabel,
-            lastError = res.exceptionOrNull()?.message ?: "Video call failed",
-          )
+          if (wasCurrent) {
+            _state.value = LiveCallUiState(
+              mode = LiveCallMode.VIDEO,
+              phase = LiveCallPhase.ERROR,
+              chatLabel = chatLabel,
+              lastError = res.exceptionOrNull()?.message ?: "Video call failed",
+            )
+          }
         }
       }
     }
@@ -288,7 +323,7 @@ object LiveCallManager {
 
   private fun handleChatEventForVideo(e: com.portal.pebblebridge.muse.ChatEvent) {
     if (_state.value.mode != LiveCallMode.VIDEO) return
-    val id = e.messageId.ifBlank { "chat-${System.currentTimeMillis()}" }
+    val id = e.messageId.ifBlank { "video-muse" }
     val role = e.str("role").lowercase()
     when (e.event) {
       "delta.text_append" -> {
@@ -375,6 +410,7 @@ object LiveCallManager {
       MuseLinkClient.chatEventListener = null
     }
     jobToCancel?.cancel()
+    museTranscriptFilters.clear()
     if (v == null && vid == null) {
       _state.value = LiveCallUiState()
       return
