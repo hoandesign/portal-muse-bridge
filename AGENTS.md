@@ -13,6 +13,15 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - Before pushing or opening a PR, follow the two-stage verification review workflow in [`.review-workflow/README.md`](.review-workflow/README.md) (Stage 1 deterministic gates including `PortalInvariantsTest` + `lintDebug`, then Stage 2 multi-role subagent review on `.review/<pr-id>/board.md`).
 
 - `local.properties` (with `sdk.dir`) is git-ignored. A fresh clone needs one.
+- **Rolling `dev-latest` sideload**: `.github/workflows/build-debug-apk.yml` intentionally publishes signed `dev-latest` pre-release APKs on `main`, `feat/**`, and `fix/**` (using `DEBUG_KEYSTORE_BASE64` so `adb install -r` preserves Portal data) so branches can be tested on Portal before merging:
+  ```bash
+  gh release download dev-latest -R hoandesign/portal-muse-bridge -p app-debug.apk --clobber -D /tmp && adb install -r /tmp/app-debug.apk
+  ```
+- **One-time Portal ADB grants**:
+  - Screensaver: `adb shell pm grant com.portal.pebblebridge android.permission.WRITE_SECURE_SETTINGS`
+  - Mic (hold-to-talk / calls / wake word): `adb shell pm grant com.portal.pebblebridge android.permission.RECORD_AUDIO`
+  - Hardware display sleep (`portal.screen_off`): `adb shell dpm set-active-admin com.portal.pebblebridge/.home.ScreenOffAdminReceiver`
+- **Cloud VM Maven Central 429**: if a fresh cloud VM hits `HTTP 429` from `repo.maven.apache.org`, pass a temporary Gradle init script rewriting Maven Central to `https://maven-central.storage-download.googleapis.com/maven2/` in `gradle.settingsEvaluated` (`pluginManagement` + `dependencyResolutionManagement`) and delete the temp script afterward.
 - `McpHttpServerTest` binds port **18787** on the host. An `adb forward tcp:18787 …` left running makes those tests talk to the real Portal and fail. Use another port for forwards.
 - Test the screensaver without waiting for idle: `adb shell am start -n com.android.systemui/.Somnambulator`.
 
@@ -26,6 +35,8 @@ The reference is [facebookincubator/muse-gadget-sdk](https://github.com/facebook
 - Commands: announce them in `link.register` → `commands_v2` (SDK executor shape) over the Gadget API control stream (`POST /api/gadget/control` on `NoiseServiceType.GADGET = 6`, upstream `#515`). They arrive as `link.invoke` on that control stream (length-prefixed) **or** `client.invoke` on `/chat/subscribe` (for turns this device started); answer both with `link.result`.
 - Live Video Call RTC (`call/rtc/RtcMediaSession.kt`): on Android API 28, use an unconnected `DatagramSocket()` with `DatagramPacket(data, size, addr, port)` (calling `DatagramSocket.connect()` fails on Portal), and render `MediaCodec` H.264 onto a `TextureView` for native rounded-corner clipping.
 - Portal Mini-Apps (`apps/`, `ui/MiniAppHostOverlay.kt`): always set `ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT)` on Compose `AndroidView` WebViews (otherwise Android wraps them to ~100px), tear down in `onRelease`, isolate each app on its own hashed `.portal-app.local` origin with `shouldInterceptRequest` blocking loopback/LAN/file requests, and avoid CSS `clamp()` and flexbox `gap` (unsupported on Android 9 Chromium WebView).
+- On-device "Hey Muse" wake word (`home/WakeWordEngine.kt`, `WakeWordStateMachine.kt`, `app/src/main/cpp/`): runs Meta's official `hey_muse.pte` locally via JNI (`libmuse_wakeword_jni.so`). Because Android 9 permits only one active `AudioRecord`, any feature opening the mic (`Assistant`, `LiveCallManager`) must bracket with `WakeWordEngine.acquireExternalMic(uniqueOwner)` / `releaseExternalMic(uniqueOwner)`. Keep the 300 ms ack-chime blanking window (`armBlankChunks`), 400 ms post-TTS tail (`POST_TTS_TAIL_CHUNKS`), and `suppressed` cancellation in `ARMED`/`CAPTURING`. Voice notes posted to `/chat/stream` are always transcribed server-side by Muse.
+- Screen off & remote calls (`home/ScreenController.kt`, `PortalCommands.kt`): `portal.screen_off` uses `DevicePolicyManager.lockNow()` when Device Admin is active, or falls back to blackout + `BRIGHTNESS_OVERRIDE_OFF` (must clear both `window` `FLAG_KEEP_SCREEN_ON` and `LocalView.current.keepScreenOn`, and `HomeDreamService` must skip relaunch while `ScreenController.isBlackout.value` is true). `portal.screen_off` rejects active Live Calls; `portal.start_call` wakes blackout and brings `MainActivity` to foreground.
 - All encrypt-and-send goes through `sendLock`: the Noise nonce order must match the send order.
 - Never log decrypted BLE payloads: `provision_v2` carries access and refresh tokens.
 - App settings live in SharedPreferences and override `.env` (which is only a build-time default).
