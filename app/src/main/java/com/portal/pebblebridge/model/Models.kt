@@ -43,6 +43,7 @@ data class BridgeConfig(
   val museSessionId: String = "",
   val museApiUrl: String = "https://api.muse.ai",
   val museNoiseHost: String = "",
+  val musePreferredVmId: String = "",
   val zaloBotToken: String = "",
   val zaloAllowedChatIds: String = "",
 ) {

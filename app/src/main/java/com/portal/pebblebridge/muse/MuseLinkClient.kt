@@ -23,8 +23,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -41,6 +43,7 @@ data class VmInfo(
 
 class MuseLinkClient(
   private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+  private val wakeLimiter: VmWakeLimiter = VmWakeLimiter(),
 ) {
 
   companion object {
@@ -68,6 +71,11 @@ class MuseLinkClient(
       .retryOnConnectionFailure(true)
       .withSameOriginRedirects()
       .build()
+
+    private val wakeClient: OkHttpClient = sharedClient.newBuilder()
+      .readTimeout(15, TimeUnit.SECONDS)
+      .callTimeout(20, TimeUnit.SECONDS)
+      .build()
   }
 
   private val _linkState = MutableStateFlow(LinkState.DISCONNECTED)
@@ -78,10 +86,14 @@ class MuseLinkClient(
   private var loopJob: Job? = null
   @Volatile
   private var postRegisterJob: Job? = null
+  @Volatile
+  private var wakeJob: Job? = null
   private val isRunning = AtomicBoolean(false)
   private val reconnectTrigger = Channel<Unit>(Channel.CONFLATED)
   /** Whether the last fetch_vms ended with the device token rejected (401/403). */
   @Volatile private var lastFetchUnauthorized = false
+  /** HTTP status from the most recent /v1/noise WebSocket upgrade failure (0 if none). */
+  @Volatile private var lastUpgradeStatus = 0
 
   @Volatile
   private var noiseTransport: NoiseTransport? = null
@@ -160,6 +172,8 @@ class MuseLinkClient(
     val ws = synchronized(sendLock) {
       postRegisterJob?.cancel()
       postRegisterJob = null
+      wakeJob?.cancel()
+      wakeJob = null
       activeWebSocket
     }
     router.closeAll()
@@ -184,6 +198,10 @@ class MuseLinkClient(
     isRunning.set(false)
     loopJob?.cancel()
     loopJob = null
+    synchronized(sendLock) {
+      wakeJob?.cancel()
+      wakeJob = null
+    }
     closeWebSocket()
     setLinkState(LinkState.DISCONNECTED)
   }
@@ -288,6 +306,8 @@ class MuseLinkClient(
 
         setLinkState(LinkState.CONNECTING_WS)
         registered = false
+        lastUpgradeStatus = 0
+        val pairingEpoch = BridgeRepository.pairingEpoch
         val connectedDeferred = CompletableDeferred<Boolean>()
         val disconnectedDeferred = CompletableDeferred<Unit>()
         connectWebSocket(vm, connectedDeferred, disconnectedDeferred)
@@ -301,6 +321,23 @@ class MuseLinkClient(
             backoffMs = 2000L // Reset backoff only after link.register succeeded
           }
           registered = false
+        } else if (
+          VmWakeLimiter.isVmUnreachableStatus(lastUpgradeStatus) &&
+          BridgeRepository.pairingEpoch == pairingEpoch &&
+          BridgeRepository.config.value.museAccessToken.isNotBlank() &&
+          wakeLimiter.canWake(pairingEpoch, MuseVmSelector.vmSessionId(vm.vmId, vm.vmWsUrl) ?: vm.vmId)
+        ) {
+          val targetVmId = MuseVmSelector.vmSessionId(vm.vmId, vm.vmWsUrl) ?: vm.vmId
+          wakeLimiter.markWakeStarted(pairingEpoch, targetVmId)
+          val wakeConfig = BridgeRepository.config.value
+          if (BridgeRepository.pairingEpoch == pairingEpoch) {
+            synchronized(sendLock) {
+              wakeJob?.cancel()
+              wakeJob = scope.launch(Dispatchers.IO) {
+                wakeVm(wakeConfig, targetVmId, pairingEpoch)
+              }
+            }
+          }
         }
       } catch (e: Exception) {
         Log.w(TAG, "Exception in link client loop", e)
@@ -314,6 +351,45 @@ class MuseLinkClient(
         }
         backoffMs = minOf(backoffMs * 2, 30_000L)
       }
+    }
+  }
+
+  /** Best-effort wake request for a suspended VM (upstream d2d33aff, 78178573). Never revokes tokens. */
+  internal suspend fun wakeVm(config: BridgeConfig, vmId: String, pairingEpoch: Long) = withContext(Dispatchers.IO) {
+    if (config.museAccessToken.isBlank() || vmId.isBlank() || BridgeRepository.pairingEpoch != pairingEpoch) {
+      return@withContext
+    }
+    val root = MuseServerHosts.apiRoot(config.museApiUrl)
+    val url = "$root/vm/wake"
+    val body = JSONObject().put("vm_id", vmId).toString()
+      .toRequestBody("application/json".toMediaType())
+    val req = Request.Builder()
+      .url(url)
+      .addHeader("Authorization", "Bearer ${config.museAccessToken}")
+      .addHeader("X-API-Version", "1.0.0")
+      .addHeader("User-Agent", "musegadget/${BuildConfig.VERSION_NAME} (Android)")
+      .post(body)
+      .build()
+    try {
+      wakeClient.newCall(req).execute().use { resp ->
+        wakeLimiter.recordResult(
+          pairingEpoch = pairingEpoch,
+          vmId = vmId,
+          status = resp.code,
+          retryAfterHeader = resp.header("Retry-After"),
+          dateHeader = resp.header("Date"),
+        )
+        when (resp.code) {
+          in 200..299 -> Log.i(TAG, "VM wake sent (HTTP ${resp.code})")
+          401, 403, 404 -> Log.w(TAG, "VM wake refused (HTTP ${resp.code}); holding off for 10m")
+          else -> Log.w(TAG, "VM wake returned HTTP ${resp.code}")
+        }
+      }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      wakeLimiter.recordResult(pairingEpoch = pairingEpoch, vmId = vmId, status = null)
+      Log.w(TAG, "VM wake failed: ${e.javaClass.simpleName}")
     }
   }
 
@@ -356,15 +432,15 @@ class MuseLinkClient(
         val vms = mutableListOf<VmInfo>()
         for (i in 0 until list.length()) {
           val item = list.getJSONObject(i)
-          val id = item.optString("vm_id")
-          val wsUrl = item.optString("vm_ws_url")
-          val token = item.optString("vm_auth_token")
+          val id = if (item.isNull("vm_id")) "" else item.optString("vm_id")
+          val wsUrl = if (item.isNull("vm_ws_url")) "" else item.optString("vm_ws_url")
+          val token = if (item.isNull("vm_auth_token")) "" else item.optString("vm_auth_token")
           val isDef = item.optBoolean("default", false)
-          if (id.isNotBlank() && token.isNotBlank()) {
+          if (token.isNotBlank()) {
             vms.add(VmInfo(id, wsUrl, token, isDef))
           }
         }
-        vms.firstOrNull { it.isDefault } ?: vms.firstOrNull()
+        MuseVmSelector.selectVm(vms, config.musePreferredVmId)
       }
     } catch (e: Exception) {
       lastFetchUnauthorized = false
@@ -381,7 +457,8 @@ class MuseLinkClient(
     // Like the SDK's service.py: always the pairing's noise_host (or the default),
     // never vm_ws_url, whose per-VM hostname does not resolve.
     val host = MuseServerHosts.noiseHost(BridgeRepository.config.value.museNoiseHost)
-    val wsUrl = "wss://$host/v1/noise?vm_id=${java.net.URLEncoder.encode(vm.vmId, "UTF-8")}&app_id=hatch-web"
+    val sessionVmId = MuseVmSelector.vmSessionId(vm.vmId, vm.vmWsUrl) ?: vm.vmId
+    val wsUrl = "wss://$host/v1/noise?vm_id=${java.net.URLEncoder.encode(sessionVmId, "UTF-8")}&app_id=hatch-web"
 
     Log.i(TAG, "Connecting WebSocket to $wsUrl")
     val req = Request.Builder()
@@ -461,8 +538,10 @@ class MuseLinkClient(
       }
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        val code = response?.code ?: 0
         Log.w(TAG, "WebSocket failure: ${t.message} (HTTP ${response?.code})")
         if (resetSessionState(webSocket)) {
+          lastUpgradeStatus = code
           setLinkState(LinkState.ERROR)
         }
         if (!completion.isCompleted) completion.complete(false)
@@ -634,6 +713,13 @@ class MuseLinkClient(
         }
         for (m in messages) {
           if (!handleControl(m)) return
+        }
+        try {
+          controlDecoder.check()
+        } catch (e: Exception) {
+          Log.w(TAG, "bad control stream data after valid records; closing session to reconnect", e)
+          activeWebSocket?.close(1008, "bad control stream data")
+          return
         }
         // Upstream #470: end_body on control stream's Response or BodyChunk means the VM closed the
         // control channel and this device is no longer registered; close so the loop reconnects.

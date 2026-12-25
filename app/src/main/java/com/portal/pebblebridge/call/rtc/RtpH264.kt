@@ -31,16 +31,20 @@ object RtpH264 {
     }
     val b0 = data[0].toInt() and 0xFF
     var offset = 12 + 4 * (b0 and 0x0F)
+    if (offset > data.size) throw IllegalArgumentException("bad RTP lengths")
     if ((b0 and 0x10) != 0) {
       if (offset + 4 > data.size) throw IllegalArgumentException("bad RTP extension")
       val extWords = ((data[offset + 2].toInt() and 0xFF) shl 8) or (data[offset + 3].toInt() and 0xFF)
       offset += 4 + 4 * extWords
+      if (offset > data.size) throw IllegalArgumentException("bad RTP extension")
     }
     var end = data.size
     if ((b0 and 0x20) != 0) {
-      end -= data.last().toInt() and 0xFF
+      if (offset >= data.size) throw IllegalArgumentException("missing RTP padding count")
+      val pad = data.last().toInt() and 0xFF
+      if (pad == 0 || offset > data.size - pad) throw IllegalArgumentException("bad RTP padding")
+      end = data.size - pad
     }
-    if (offset > end || end < 0) throw IllegalArgumentException("bad RTP lengths")
     val bb = ByteBuffer.wrap(data, 2, 10).order(ByteOrder.BIG_ENDIAN)
     val seq = bb.short.toInt() and 0xFFFF
     val ts = bb.int.toLong() and 0xFFFFFFFFL
@@ -293,12 +297,22 @@ class H264Depacketizer {
       kind in 1..23 -> nals.add(payload)
       kind == 24 -> { // STAP-A
         var offset = 1
-        while (offset + 2 <= payload.size) {
+        if (offset >= payload.size) {
+          drop()
+          return
+        }
+        while (offset < payload.size) {
+          if (offset + 2 > payload.size) {
+            drop()
+            return
+          }
           val size = ((payload[offset].toInt() and 0xFF) shl 8) or (payload[offset + 1].toInt() and 0xFF)
           offset += 2
-          if (size > 0 && offset + size <= payload.size) {
-            nals.add(payload.copyOfRange(offset, offset + size))
+          if (size == 0 || offset + size > payload.size) {
+            drop()
+            return
           }
+          nals.add(payload.copyOfRange(offset, offset + size))
           offset += size
         }
       }

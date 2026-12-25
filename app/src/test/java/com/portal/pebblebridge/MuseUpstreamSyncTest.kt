@@ -17,11 +17,14 @@ import com.portal.pebblebridge.muse.ApplicationResponse
 import com.portal.pebblebridge.muse.BodyChunk
 import com.portal.pebblebridge.muse.ChatEvent
 import com.portal.pebblebridge.muse.CipherState
+import com.portal.pebblebridge.muse.ControlDecoder
+import com.portal.pebblebridge.muse.LineBuffer
 import com.portal.pebblebridge.muse.MuseErrorReporter
 import com.portal.pebblebridge.muse.MuseHttp
 import com.portal.pebblebridge.muse.MuseLinkClient
 import com.portal.pebblebridge.muse.MuseServerHosts
 import com.portal.pebblebridge.muse.MuseTurn
+import com.portal.pebblebridge.muse.MuseVmSelector
 import com.portal.pebblebridge.muse.NoiseServiceType
 import com.portal.pebblebridge.muse.NoiseTransport
 import com.portal.pebblebridge.muse.NoiseTransportFrame
@@ -29,6 +32,9 @@ import com.portal.pebblebridge.muse.ProtoWire
 import com.portal.pebblebridge.muse.ServiceFrame
 import com.portal.pebblebridge.muse.ServiceFramePayload
 import com.portal.pebblebridge.muse.Speaker
+import com.portal.pebblebridge.muse.TurnRouter
+import com.portal.pebblebridge.muse.VmInfo
+import com.portal.pebblebridge.muse.VmWakeLimiter
 import com.portal.pebblebridge.muse.WidgetMarkerFilter
 import com.portal.pebblebridge.muse.withSameOriginRedirects
 import com.portal.pebblebridge.state.BridgeRepository
@@ -58,6 +64,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -965,5 +972,240 @@ class MuseUpstreamSyncTest {
     assertNull(BridgeRepository.museName.value)
     assertTrue(History.entries.value.isEmpty())
     assertTrue(Timers.timers.value.isEmpty())
+  }
+
+  // ---- 9. MuseVmSelector (upstream #644, #674, vm-select-v1.json) ----
+
+  @Test
+  fun vmSelectorMatchesUpstreamVmSelectVectorsAndIgnoresDisplayNames() {
+    assertTrue(MuseVmSelector.isValidPreferredVmId("vm-alpha_123"))
+    assertFalse(MuseVmSelector.isValidPreferredVmId(""))
+    assertFalse(MuseVmSelector.isValidPreferredVmId("has space"))
+    assertFalse(MuseVmSelector.isValidPreferredVmId("a".repeat(65)))
+
+    // Display names are never matched (only vm_id or URL first label).
+    val two = listOf(
+      VmInfo("default", "wss://default.example/", "tok1", isDefault = true),
+      VmInfo("", "wss://vm-two.example/", "tok2", isDefault = false),
+    )
+    assertEquals("default", MuseVmSelector.selectVm(two, "Kitchen")?.vmId)
+    assertEquals("vm-two", MuseVmSelector.selectVm(two, "vm-two")?.vmId)
+
+    // vm_id wins over URL's first label.
+    val idWins = listOf(
+      VmInfo("a1", "wss://office.example/", "tok1", isDefault = false),
+      VmInfo("b2", "wss://a1.example/", "tok2", isDefault = true),
+    )
+    assertEquals("a1", MuseVmSelector.selectVm(idWins, "a1")?.vmId)
+
+    // Missing preferred falls back to default, then first.
+    val fallbackDef = listOf(
+      VmInfo("", "wss://one.example/", "tok1", isDefault = false),
+      VmInfo("", "wss://two.example/", "tok2", isDefault = true),
+    )
+    assertEquals("two", MuseVmSelector.selectVm(fallbackDef, "gone")?.vmId)
+
+    val noDefault = listOf(
+      VmInfo("", "wss://one.example/", "tok1", isDefault = false),
+      VmInfo("", "wss://two.example/", "tok2", isDefault = false),
+    )
+    assertEquals("one", MuseVmSelector.selectVm(noDefault, "")?.vmId)
+
+    // Bare host (localhost) or invalid hostname label yields null session ID.
+    assertNull(MuseVmSelector.vmSessionId("", "wss://localhost/"))
+    assertNull(MuseVmSelector.vmSessionId("", "wss://vm_one.example/"))
+    val bareChosen = listOf(
+      VmInfo("", "wss://localhost/", "tok1", isDefault = true),
+      VmInfo("", "wss://other.example/", "tok2", isDefault = false),
+    )
+    assertNull(MuseVmSelector.selectVm(bareChosen, "localhost"))
+    val oddLabel = listOf(
+      VmInfo("", "wss://vm_one.example/", "tok1", isDefault = false),
+      VmInfo("", "wss://fine.example/", "tok2", isDefault = true),
+    )
+    assertEquals("fine", MuseVmSelector.selectVm(oddLabel, "vm_one")?.vmId)
+  }
+
+  @Test
+  fun provisionV2PersistsValidPreferredVmIdIgnoresInvalidAndWipesOnUnpair() = runTest {
+    val manager = MuseBleManager(context)
+    manager.setPairingStateForTesting(PairingState.READY)
+    assertTrue(
+      manager.processProvisionV2(
+        JSONObject().put("credentials", JSONObject().apply {
+          put("access_token", "acc-1")
+          put("refresh_token", "hatch_refresh:ref-1")
+          put("api_url_v2", "https://api.muse.ai")
+          put("noise_host", "hatch.metaaivm.com")
+          put("preferred_vm_id", "vm-kitchen-2")
+        }),
+        sendStatus = {},
+      )
+    )
+    assertEquals("vm-kitchen-2", BridgeRepository.config.value.musePreferredVmId)
+
+    // Invalid preferred_vm_id must be ignored without failing setup.
+    manager.setPairingStateForTesting(PairingState.READY)
+    assertTrue(
+      manager.processProvisionV2(
+        JSONObject().put("credentials", JSONObject().apply {
+          put("access_token", "acc-2")
+          put("refresh_token", "hatch_refresh:ref-2")
+          put("api_url_v2", "https://api.muse.ai")
+          put("noise_host", "hatch.metaaivm.com")
+          put("preferred_vm_id", "bad id with spaces")
+        }),
+        sendStatus = {},
+      )
+    )
+    assertEquals("", BridgeRepository.config.value.musePreferredVmId)
+
+    // Wipe clears musePreferredVmId too.
+    BridgeRepository.updateConfig(BridgeRepository.config.value.copy(musePreferredVmId = "vm-kitchen-2"))
+    OwnerDataWiper.wipeMusePairingAndOwnerData(clearDeveloperSdkToken = false)
+    assertEquals("", BridgeRepository.config.value.musePreferredVmId)
+  }
+
+  // ---- 10. VmWakeLimiter (upstream d2d33aff, 78178573) ----
+
+  @Test
+  fun vmWakeLimiterEnforcesStatusFilterFloorHoldsBackoffAndEpochReset() {
+    assertTrue(VmWakeLimiter.isVmUnreachableStatus(502))
+    assertTrue(VmWakeLimiter.isVmUnreachableStatus(503))
+    assertTrue(VmWakeLimiter.isVmUnreachableStatus(504))
+    assertFalse(VmWakeLimiter.isVmUnreachableStatus(500))
+    assertFalse(VmWakeLimiter.isVmUnreachableStatus(403))
+
+    var now = 1_760_000_000_000L
+    val limiter = VmWakeLimiter(clockMs = { now }, jitterFactor = { 0.0 })
+
+    // 30s per-pairing floor applies across VMs.
+    assertTrue(limiter.canWake(1L, "vm-a"))
+    limiter.markWakeStarted(1L, "vm-a")
+    assertFalse(limiter.canWake(1L, "vm-b"))
+    now += VmWakeLimiter.FLOOR_MS
+    assertTrue(limiter.canWake(1L, "vm-b"))
+
+    // 401/403/404 holds only that VM for 10m.
+    limiter.recordResult(1L, "vm-a", 404)
+    assertFalse(limiter.canWake(1L, "vm-a"))
+    assertTrue(limiter.canWake(1L, "vm-b"))
+    now += VmWakeLimiter.REFUSED_HOLD_MS
+    assertTrue(limiter.canWake(1L, "vm-a"))
+
+    // 429 exponential backoff without Retry-After (60s -> 120s), then 200 resets.
+    limiter.recordResult(1L, "vm-b", 429)
+    assertFalse(limiter.canWake(1L, "vm-b"))
+    now += 59_000L
+    assertFalse(limiter.canWake(1L, "vm-b"))
+    now += 1_000L
+    assertTrue(limiter.canWake(1L, "vm-b"))
+
+    limiter.recordResult(1L, "vm-b", 429)
+    now += 119_000L
+    assertFalse(limiter.canWake(1L, "vm-b"))
+    now += 1_000L
+    assertTrue(limiter.canWake(1L, "vm-b"))
+
+    // 503 with Retry-After delta-seconds.
+    limiter.recordResult(1L, "vm-b", 503, retryAfterHeader = "45")
+    now += 44_000L
+    assertFalse(limiter.canWake(1L, "vm-b"))
+    now += 1_000L
+    assertTrue(limiter.canWake(1L, "vm-b"))
+
+    // 200 clears streak and hold; pairing epoch change resets everything.
+    limiter.recordResult(1L, "vm-b", 200)
+    assertTrue(limiter.canWake(1L, "vm-b"))
+    limiter.recordResult(1L, "vm-a", 403)
+    assertFalse(limiter.canWake(1L, "vm-a"))
+    assertTrue("New pairing epoch must reset wake holds", limiter.canWake(2L, "vm-a"))
+    // Late result from old epoch must be ignored.
+    limiter.recordResult(1L, "vm-a", 403)
+    assertTrue(limiter.canWake(2L, "vm-a"))
+
+    // HTTP-date Retry-After parses relative to Date header.
+    val parsedDate = VmWakeLimiter.parseRetryAfterMs(
+      retryAfter = "Wed, 21 Oct 2026 07:29:00 GMT",
+      dateHeader = "Wed, 21 Oct 2026 07:28:00 GMT",
+      nowMs = now,
+    )
+    assertEquals(60_000L, parsedDate)
+  }
+
+  // ---- 11. ControlDecoder.check() (8fe328bd) & MuseTurn assistant-msg- dedup (#807) ----
+
+  @Test
+  fun controlDecoderDeliversCompleteMessagesBeforeDeferredFramingError() {
+    val decoder = ControlDecoder(maxMessage = 64)
+    val good = """{"id":"ok-1"}""".toByteArray(Charsets.UTF_8)
+    val goodFrame = NoiseTransport.encodeLengthPrefixedMessage(good)
+    val oversizedHeader = byteArrayOf(0x00, 0x04, 0x00, 0x00) // 1024 > 64
+
+    val messages = decoder.feed(goodFrame + oversizedHeader)
+    assertEquals(1, messages.size)
+    assertEquals("ok-1", messages[0].getString("id"))
+
+    var threw = false
+    try {
+      decoder.check()
+    } catch (_: IllegalArgumentException) {
+      threw = true
+    }
+    assertTrue("check() must throw deferred framing error", threw)
+    // Subsequent feed after consuming error works cleanly.
+    val after = decoder.feed(goodFrame)
+    assertEquals(1, after.size)
+  }
+
+  @Test
+  fun museTurnDeduplicatesCanonicalAssistantMsgPrefixAndIgnoresBarePrefix() {
+    assertEquals("r1", MuseTurn.bareMessageId("r1"))
+    assertEquals("r1", MuseTurn.bareMessageId("assistant-msg-r1"))
+    assertEquals("", MuseTurn.bareMessageId("assistant-msg-"))
+    assertEquals("", MuseTurn.bareMessageId(""))
+
+    val router = TurnRouter()
+    val turn = MuseTurn()
+    router.open(turn)
+    router.acknowledged(turn, "note-1")
+    router.add(ChatEvent.parse("""{"type":"event","event":"delta.message_start","payload":{"message_id":"r1","reply_to_message_id":"note-1"}}""")!!)
+    router.add(ChatEvent.parse("""{"type":"event","event":"delta.text_append","payload":{"message_id":"r1","text":"Draft"}}""")!!)
+    router.add(ChatEvent.parse("""{"type":"event","event":"message.assistant","payload":{"message_id":"assistant-msg-r1","reply_to_message_id":"note-1","display_text":"Final"}}""")!!)
+    // Bare prefix alone must be ignored.
+    router.add(ChatEvent.parse("""{"type":"event","event":"message.assistant","payload":{"message_id":"assistant-msg-","reply_to_message_id":"note-1","display_text":"Ignored"}}""")!!)
+
+    assertEquals("Final", turn.text())
+    assertTrue(turn.whole())
+  }
+
+  @Test
+  fun vmWakeLimiterRejectsStalePairingEpochWithoutWipingHolds() {
+    var now = 1_760_000_000_000L
+    val limiter = VmWakeLimiter(clockMs = { now }, jitterFactor = { 0.0 })
+
+    assertTrue(limiter.canWake(3L, "vm-b"))
+    limiter.markWakeStarted(3L, "vm-b")
+    limiter.recordResult(3L, "vm-b", 403)
+    assertFalse(limiter.canWake(3L, "vm-b"))
+
+    assertFalse("Stale epoch canWake must return false", limiter.canWake(1L, "vm-a"))
+    limiter.markWakeStarted(1L, "vm-a")
+    limiter.recordResult(1L, "vm-a", 200)
+
+    assertFalse("Stale epoch must not wipe vm-b 403 hold or floor", limiter.canWake(3L, "vm-b"))
+    now += VmWakeLimiter.FLOOR_MS
+    assertFalse("vm-b 10m hold must still be active after floor elapses", limiter.canWake(3L, "vm-b"))
+    assertTrue("vm-a should be wakeable under epoch 3 once floor elapses", limiter.canWake(3L, "vm-a"))
+  }
+
+  @Test
+  fun lineBufferClearsBufferAfterOversizedLineError() {
+    val buffer = LineBuffer(maxLine = 16)
+    assertThrows(IllegalArgumentException::class.java) {
+      buffer.feed("a".repeat(20).toByteArray(Charsets.UTF_8))
+    }
+    val lines = buffer.feed("{\"ok\":true}\n".toByteArray(Charsets.UTF_8))
+    assertEquals(listOf("{\"ok\":true}"), lines)
   }
 }

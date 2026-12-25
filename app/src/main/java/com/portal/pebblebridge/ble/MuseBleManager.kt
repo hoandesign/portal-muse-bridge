@@ -121,7 +121,7 @@ class ChunkAssembler(private val maxBytes: Int = MuseBleManager.MAX_MESSAGE_BYTE
 class MuseBleManager(
   private val context: Context,
   private val coroutineDispatcher: CoroutineDispatcher = Dispatchers.Default,
-  private val useGadgetNodeId: Boolean = false,
+  private val useGadgetNodeId: Boolean = true,
 ) {
 
   companion object {
@@ -1346,6 +1346,13 @@ class MuseBleManager(
     val apiUrl = creds.optNonNullString("api_url")
     val apiUrlV2 = creds.optNonNullString("api_url_v2")
     val noiseHost = creds.optNonNullString("noise_host")
+    val rawPreferredVmId = creds.optNonNullString("preferred_vm_id")
+      .ifEmpty { command.optNonNullString("preferred_vm_id") }
+    val validPreferredVmId = if (com.portal.pebblebridge.muse.MuseVmSelector.isValidPreferredVmId(rawPreferredVmId)) {
+      rawPreferredVmId
+    } else {
+      ""
+    }
 
     val err = validateProvisionFields(accessToken, apiUrl, apiUrlV2, noiseHost)
     if (err != null) {
@@ -1382,7 +1389,7 @@ class MuseBleManager(
 
     Log.i(
       TAG,
-      "Received Provisioning Credentials: apiUrl=$apiUrlV2 noiseHost=$noiseHost hasAccessToken=${accessToken.isNotBlank()} hasRefreshToken=${refreshToken.isNotBlank()}"
+      "Received Provisioning Credentials: apiUrl=$apiUrlV2 noiseHost=$noiseHost hasPreferredVm=${validPreferredVmId.isNotEmpty()} hasAccessToken=${accessToken.isNotBlank()} hasRefreshToken=${refreshToken.isNotBlank()}"
     )
 
     // Store the offered node_id together with the tokens before marking paired (upstream #414).
@@ -1395,6 +1402,7 @@ class MuseBleManager(
         museRefreshToken = refreshToken,
         museApiUrl = apiUrlV2.ifBlank { com.portal.pebblebridge.muse.MuseServerHosts.DEFAULT_API_URL },
         museNoiseHost = noiseHost,
+        musePreferredVmId = validPreferredVmId,
         museSessionId = "",
       )
     )

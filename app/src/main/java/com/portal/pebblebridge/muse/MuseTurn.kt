@@ -18,10 +18,19 @@ class ControlDecoder(private val maxMessage: Int = 4 * 1024 * 1024) {
   private var buf = ByteArray(0)
   private var readPos = 0
   private var writePos = 0
+  private var pendingError: IllegalArgumentException? = null
 
   /** Bytes currently buffered awaiting the rest of a header or body. */
   @Synchronized
   fun pendingBytes(): Int = writePos - readPos
+
+  /** Raises a deferred framing error after any complete messages returned by the previous [feed]. */
+  @Synchronized
+  fun check() {
+    val err = pendingError ?: return
+    pendingError = null
+    throw err
+  }
 
   /** Drops any partial message buffered for an ended session. */
   @Synchronized
@@ -29,10 +38,12 @@ class ControlDecoder(private val maxMessage: Int = 4 * 1024 * 1024) {
     buf = ByteArray(0)
     readPos = 0
     writePos = 0
+    pendingError = null
   }
 
   @Synchronized
   fun feed(data: ByteArray): List<JSONObject> {
+    check()
     if (data.isEmpty()) return emptyList()
     append(data)
     val out = mutableListOf<JSONObject>()
@@ -43,7 +54,12 @@ class ControlDecoder(private val maxMessage: Int = 4 * 1024 * 1024) {
         ((buf[readPos + 3].toLong() and 0xFF) shl 24)
       if (length > maxMessage.toLong()) {
         reset()
-        throw IllegalArgumentException("inbound control message too large: $length")
+        val err = IllegalArgumentException("inbound control message too large: $length")
+        pendingError = err
+        if (out.isEmpty()) {
+          check()
+        }
+        break
       }
       val payloadLen = length.toInt()
       if ((writePos - readPos).toLong() < 4L + length) break
@@ -114,7 +130,10 @@ class LineBuffer(private val maxLine: Int = 256 * 1024) {
       lines += String(buf, 0, end, Charsets.UTF_8)
       buf = buf.copyOfRange(end + 1, buf.size)
     }
-    require(buf.size <= maxLine) { "event line too long" }
+    if (buf.size > maxLine) {
+      buf = ByteArray(0)
+      throw IllegalArgumentException("event line too long")
+    }
     return lines
   }
 }
@@ -255,13 +274,19 @@ class MuseTurn {
     if (said.isNotEmpty() && e.ready) heard = said
   }
 
-  @Synchronized fun owns(replyId: String) = replies.any { it.id == replyId }
+  @Synchronized fun owns(replyId: String): Boolean {
+    val bare = bareMessageId(replyId)
+    return bare.isNotEmpty() && replies.any { bareMessageId(it.id) == bare }
+  }
+
   @Synchronized fun hasReplies() = replies.isNotEmpty()
 
   @Synchronized fun reply(e: ChatEvent, now: Long) {
     lastEventAt = now
     val id = e.messageId
-    val reply = replies.firstOrNull { it.id == id } ?: Reply(id).also { if (replies.size < 32) replies += it }
+    val bare = bareMessageId(id)
+    if (bare.isEmpty()) return
+    val reply = replies.firstOrNull { bareMessageId(it.id) == bare } ?: Reply(id).also { if (replies.size < 32) replies += it }
     when (e.event) {
       "delta.message_start" -> Unit
       "delta.text_append" -> {
@@ -293,6 +318,19 @@ class MuseTurn {
 
   companion object {
     private const val MAX_TEXT = 256 * 1024
+    private const val CANONICAL_ASSISTANT_PREFIX = "assistant-msg-"
+
+    /**
+     * Normalizes canonical transcript IDs (`assistant-msg-<id>`) to their bare ID (upstream #807).
+     * Returns `""` for an empty ID or the bare prefix alone.
+     */
+    internal fun bareMessageId(id: String): String {
+      if (id.isEmpty()) return ""
+      if (id.startsWith(CANONICAL_ASSISTANT_PREFIX)) {
+        return id.removePrefix(CANONICAL_ASSISTANT_PREFIX)
+      }
+      return id
+    }
 
     /** A stored voice note's text is the words then a "[file:audio/wav …]" line; keep the words. */
     fun transcript(display: String): String =
@@ -342,9 +380,12 @@ class TurnRouter {
       }
       "delta.message_start", "delta.text_append", "delta.message_done", "message.assistant" -> {
         val id = e.messageId
+        val bareId = MuseTurn.bareMessageId(id)
+        if (bareId.isEmpty()) return true
         open.firstOrNull { it.owns(id) }?.let { it.reply(e, now); return true }
         val parent = e.str("reply_to_message_id").ifEmpty { e.str("parent_message_id") }
-        if (parent.isNotEmpty() && parent != id) {
+        val bareParent = MuseTurn.bareMessageId(parent)
+        if (bareParent.isNotEmpty() && bareParent != bareId) {
           open.firstOrNull { it.messageId == parent || it.owns(parent) }?.let { it.reply(e, now); return true }
         }
         if (unacked) return false

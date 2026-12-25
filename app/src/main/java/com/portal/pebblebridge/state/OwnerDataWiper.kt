@@ -40,6 +40,7 @@ object OwnerDataWiper {
         museAccessToken = "",
         museRefreshToken = "",
         museNoiseHost = "",
+        musePreferredVmId = "",
         museSessionId = "",
         museApiUrl = MuseServerHosts.DEFAULT_API_URL,
       )

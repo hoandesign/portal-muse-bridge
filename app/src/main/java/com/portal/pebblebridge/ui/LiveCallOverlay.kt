@@ -4,6 +4,7 @@ import android.graphics.SurfaceTexture
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -201,27 +203,39 @@ fun LiveCallOverlay() {
 
     // Center content: Error, Video split-screen (rounded video left + transcript right), or Voice
     if (call.phase == LiveCallPhase.ERROR) {
+      val errorShape = RoundedCornerShape(16.dp)
       Column(
         modifier = Modifier
           .align(Alignment.Center)
           .padding(32.dp)
-          .background(Color(0xFF27272A), RoundedCornerShape(16.dp))
-          .padding(24.dp),
+          .widthIn(max = 720.dp)
+          .background(Color(0xFF27272A), errorShape)
+          .border(1.dp, Color(0x33FFFFFF), errorShape)
+          .padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
-        Text("Call Could Not Start", color = Color(0xFFF87171), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(
+          if (call.startedAtMs > 0L) "Call Interrupted" else "Call Could Not Start",
+          color = Color(0xFFF87171),
+          fontSize = 20.sp,
+          fontWeight = FontWeight.Bold,
+        )
         Text(
           call.lastError ?: "Unknown error",
           color = Color(0xFFE4E4E7),
-          fontSize = 14.sp,
+          fontSize = 15.sp,
+          lineHeight = 20.sp,
           textAlign = TextAlign.Center,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
           OutlinedButton(
             onClick = { LiveCallManager.dismissError() },
-            modifier = Modifier.heightIn(min = 52.dp),
-          ) { Text("Close") }
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE4E4E7)),
+            border = BorderStroke(1.dp, Color(0x66FFFFFF)),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            modifier = Modifier.heightIn(min = 56.dp),
+          ) { Text("Close", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
           Button(
             onClick = {
               val mode = call.mode
@@ -232,8 +246,13 @@ fun LiveCallOverlay() {
                 LiveCallManager.startVoiceCall(context)
               }
             },
-            modifier = Modifier.heightIn(min = 52.dp),
-          ) { Text("Retry") }
+            colors = ButtonDefaults.buttonColors(
+              containerColor = Color(0xFF2563EB),
+              contentColor = Color.White,
+            ),
+            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
+            modifier = Modifier.heightIn(min = 56.dp),
+          ) { Text("Retry", fontSize = 15.sp, fontWeight = FontWeight.Bold) }
         }
       }
     } else if (call.mode == LiveCallMode.VIDEO) {
