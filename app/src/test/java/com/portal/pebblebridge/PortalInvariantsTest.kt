@@ -267,9 +267,26 @@ class PortalInvariantsTest {
     val limiterFile = File(mainKotlinDir(), "muse/VmWakeLimiter.kt")
     assertTrue("VmWakeLimiter.kt must exist", limiterFile.isFile)
     val code = stripComments(limiterFile.readText())
-    val body = Regex("""fun\s+syncEpochLocked\s*\([^)]*\)\s*:\s*Boolean\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}""")
-      .find(code)?.groupValues?.get(1)
-      ?: error("VmWakeLimiter.syncEpochLocked not found")
+    val start = code.indexOf("fun syncEpochLocked")
+    assertTrue("VmWakeLimiter.syncEpochLocked not found", start >= 0)
+    val openBrace = code.indexOf('{', start)
+    assertTrue("VmWakeLimiter.syncEpochLocked missing opening brace", openBrace >= 0)
+    var depth = 0
+    var closeBrace = -1
+    for (i in openBrace until code.length) {
+      when (code[i]) {
+        '{' -> depth++
+        '}' -> {
+          depth--
+          if (depth == 0) {
+            closeBrace = i
+            break
+          }
+        }
+      }
+    }
+    assertTrue("VmWakeLimiter.syncEpochLocked missing closing brace", closeBrace > openBrace)
+    val body = code.substring(openBrace + 1, closeBrace)
     assertTrue(
       "VmWakeLimiter.syncEpochLocked must only advance on pairingEpoch > ownerEpoch",
       body.contains("pairingEpoch > ownerEpoch"),
