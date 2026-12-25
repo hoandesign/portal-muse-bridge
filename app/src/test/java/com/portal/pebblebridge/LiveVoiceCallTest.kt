@@ -191,10 +191,11 @@ class LiveVoiceCallTest {
     server = FakeMuseVoiceServer { frame ->
       when (frame) {
         is OutboundFrame.Req -> {
-          if (frame.request.path.startsWith(LiveVoiceCall.GADGET_CALLS_PATH)) {
+          val route = frame.request.path.substringBefore('?')
+          if (route == LiveVoiceCall.GADGET_CALLS_PATH) {
             callStreamId = frame.streamId
             callIdFromPath = frame.request.path.substringAfter("call_id=")
-          } else if (frame.request.path.startsWith(LiveVoiceCall.GADGET_END_CALL_PATH)) {
+          } else if (route == LiveVoiceCall.GADGET_END_CALL_PATH) {
             endReq.set(frame)
           }
         }
@@ -284,15 +285,15 @@ class LiveVoiceCallTest {
     server = FakeMuseVoiceServer { frame ->
       when (frame) {
         is OutboundFrame.Req -> {
-          when {
-            frame.request.path.startsWith(LiveVoiceCall.GADGET_CALLS_PATH) -> {
+          when (frame.request.path.substringBefore('?')) {
+            LiveVoiceCall.GADGET_CALLS_PATH -> {
               gadgetStreamId = frame.streamId
               server.sendResponse(frame.streamId, 404, """{"ok":false,"error":{"code":"not_found"}}""", endBody = true)
             }
-            frame.request.path.startsWith(LiveVoiceCall.LEGACY_REALTIME_PATH) -> {
+            LiveVoiceCall.LEGACY_REALTIME_PATH -> {
               legacyStreamId = frame.streamId
             }
-            frame.request.path == LiveVoiceCall.LEGACY_END_CALL_PATH -> {
+            LiveVoiceCall.LEGACY_END_CALL_PATH -> {
               legacyEndReq.set(frame)
               server.sendResponse(frame.streamId, 200, """{"ok":true,"result":{"ok":true}}""", endBody = true)
             }
@@ -366,14 +367,14 @@ class LiveVoiceCallTest {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     lateinit var server: FakeMuseVoiceServer
     server = FakeMuseVoiceServer { frame ->
-      if (frame is OutboundFrame.Req && frame.request.path.startsWith(LiveVoiceCall.GADGET_CALLS_PATH)) {
+      if (frame is OutboundFrame.Req && frame.request.path.substringBefore('?') == LiveVoiceCall.GADGET_CALLS_PATH) {
         server.sendResponse(
           frame.streamId,
           404,
           """{"ok":false,"error":{"code":"not_found","message":"Not found","reason":"voice_gate_denied"}}""",
           endBody = true,
         )
-      } else if (frame is OutboundFrame.Req && frame.request.path.startsWith(LiveVoiceCall.GADGET_END_CALL_PATH)) {
+      } else if (frame is OutboundFrame.Req && frame.request.path.substringBefore('?') == LiveVoiceCall.GADGET_END_CALL_PATH) {
         server.sendResponse(frame.streamId, 200, """{"ok":true,"result":{"ok":true}}""", endBody = true)
       }
     }
@@ -412,9 +413,10 @@ class LiveVoiceCallTest {
     server = FakeMuseVoiceServer { frame ->
       when (frame) {
         is OutboundFrame.Req -> {
-          if (frame.request.path.startsWith(LiveVoiceCall.GADGET_CALLS_PATH)) {
+          val route = frame.request.path.substringBefore('?')
+          if (route == LiveVoiceCall.GADGET_CALLS_PATH) {
             callStreamId = frame.streamId
-          } else if (frame.request.path.startsWith(LiveVoiceCall.GADGET_END_CALL_PATH)) {
+          } else if (route == LiveVoiceCall.GADGET_END_CALL_PATH) {
             server.sendResponse(frame.streamId, 200, """{"ok":true,"result":{"ok":true}}""", endBody = true)
           }
         }
