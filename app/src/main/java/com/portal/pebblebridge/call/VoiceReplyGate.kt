@@ -53,6 +53,9 @@ class VoiceReplyGate {
   val playing: Boolean
     get() = ids.values.any { it == ProviderState.PLAYING || it == ProviderState.CONTINUING }
 
+  val isConfirmed: Boolean
+    get() = confirmed
+
   val holding: Boolean
     get() = fenced && item != null && !blocked && !confirmed
 

@@ -5,6 +5,7 @@ import com.portal.pebblebridge.muse.LineBuffer
 import com.portal.pebblebridge.muse.MuseLinkClient
 import com.portal.pebblebridge.muse.NoiseHeader
 import com.portal.pebblebridge.muse.NoiseServiceType
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -64,6 +65,7 @@ class LiveVoiceCall(
     const val SETTLE_MS = 200L
     private const val MAX_WAITING_AUDIO_BYTES = 256 * 1024
     private const val MAX_WAITING_TRANSCRIPTS = 64
+    private const val MAX_REFUSED_BODY_BYTES = 4096
     private const val REFUSAL_BODY_WAIT_MS = 400L
     private const val READY_TIMEOUT_MS = 35_000L
     private const val IDLE_TIMEOUT_MS = 30 * 60_000L
@@ -167,10 +169,13 @@ class LiveVoiceCall(
   private val playbackQueue = Channel<ByteArray>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
   private val gateLock = Any()
+  private val lifecycleLock = Any()
+  private val playbackLock = Any()
   private val replyGate = VoiceReplyGate()
   private val waitingAudio = ArrayDeque<ByteArray>()
   private var waitingAudioBytes = 0
   private val waitingTranscripts = ArrayDeque<HeldTranscript>()
+  @Volatile private var gateEpoch: Long = 0L
 
   @Volatile var muted: Boolean = false
   @Volatile private var heldByServer: Boolean = false
@@ -182,7 +187,7 @@ class LiveVoiceCall(
 
   private var callScope: CoroutineScope? = null
   @Volatile private var stream: MuseLinkClient.NoiseStreamHandle? = null
-  private var audioIo: VoiceAudioPort? = null
+  @Volatile private var audioIo: VoiceAudioPort? = null
   private var micJob: Job? = null
   private val jobs = java.util.Collections.synchronizedList(mutableListOf<Job>())
 
@@ -210,16 +215,32 @@ class LiveVoiceCall(
 
       val io = audioPortFactory(SAMPLE_RATE)
       io.start()
-      audioIo = io
+      val installed = synchronized(lifecycleLock) {
+        if (stopped.get()) {
+          false
+        } else {
+          audioIo = io
+          true
+        }
+      }
+      if (!installed) {
+        runCatching { io.close() }
+        throw CancellationException("Call cancelled during audio init")
+      }
 
-      onStateChanged("Connected")
+      if (!stopped.get()) {
+        onStateChanged("Connected")
+      }
       lastActivityMs = System.currentTimeMillis()
 
-      val mJob = scope.launch(Dispatchers.IO) { micLoop(io) }
-      micJob = mJob
-      jobs.add(mJob)
-      jobs.add(scope.launch(Dispatchers.IO) { playbackLoop(io) })
-      jobs.add(scope.launch(Dispatchers.IO) { watchdogLoop() })
+      synchronized(lifecycleLock) {
+        if (stopped.get()) throw CancellationException("Call cancelled after audio init")
+        val mJob = scope.launch(Dispatchers.IO) { micLoop(io) }
+        micJob = mJob
+        jobs.add(mJob)
+        jobs.add(scope.launch(Dispatchers.IO) { playbackLoop(io) })
+        jobs.add(scope.launch(Dispatchers.IO) { watchdogLoop() })
+      }
       Result.success(Unit)
     } catch (e: CancellationException) {
       cleanup("user_hangup")
@@ -244,8 +265,12 @@ class LiveVoiceCall(
     val attemptReadySucceeded = AtomicBoolean(false)
     val fallbackTriggered = AtomicBoolean(false)
     val refusedStatus = AtomicInteger(0)
-    val refusedBody = StringBuilder()
+    val refusedBody = ByteArrayOutputStream()
     val attemptLineBuffer = LineBuffer()
+
+    fun decodeRefusedBody(): String = synchronized(refusedBody) {
+      refusedBody.toString(Charsets.UTF_8.name()).trim()
+    }
 
     val handle = linkClient.openBidirectionalStream(
       verb = "POST",
@@ -258,7 +283,7 @@ class LiveVoiceCall(
           scope.launch(Dispatchers.IO) {
             delay(REFUSAL_BODY_WAIT_MS)
             if (attemptSeq.get() != attemptId || readyDeferred.isCompleted) return@launch
-            val detail = synchronized(refusedBody) { refusedBody.toString().trim() }
+            val detail = decodeRefusedBody()
             if (useGadgetApi && status == 404 && !CallErrorFormatter.isVoiceGateDenied(status, detail)) {
               fallbackTriggered.set(true)
               readyDeferred.completeExceptionally(FallbackToLegacyException())
@@ -275,8 +300,9 @@ class LiveVoiceCall(
         val errStatus = refusedStatus.get()
         if (errStatus != 0) {
           synchronized(refusedBody) {
-            if (refusedBody.length < 240) {
-              refusedBody.append(String(chunk, Charsets.UTF_8).take(240 - refusedBody.length))
+            val remaining = MAX_REFUSED_BODY_BYTES - refusedBody.size()
+            if (remaining > 0) {
+              refusedBody.write(chunk, 0, minOf(chunk.size, remaining))
             }
           }
         } else {
@@ -294,7 +320,7 @@ class LiveVoiceCall(
         if (attemptSeq.get() != attemptId) return@openBidirectionalStream
         val errStatus = refusedStatus.get()
         if (!readyDeferred.isCompleted) {
-          val detail = synchronized(refusedBody) { refusedBody.toString().trim() }
+          val detail = decodeRefusedBody()
           if (useGadgetApi && errStatus == 404 && !CallErrorFormatter.isVoiceGateDenied(errStatus, detail)) {
             fallbackTriggered.set(true)
             readyDeferred.completeExceptionally(FallbackToLegacyException())
@@ -327,17 +353,20 @@ class LiveVoiceCall(
       throw CancellationException("Call cancelled before start")
     }
 
-    if (!readyDeferred.isCompleted) {
+    if (!readyDeferred.isCompleted && refusedStatus.get() == 0) {
       val startMsg = if (useGadgetApi) {
         buildGadgetCallStartMessage(attemptCallId)
       } else {
         buildLegacyCallStartMessage(attemptCallId, deviceId, activeThreadId)
       }
-      admissionSent = true
       if (!sendEvent(startMsg)) {
-        return AttemptResult.Failed(IOException("Failed to send hatch.voice.call.start"))
+        if (refusedStatus.get() == 0) {
+          return AttemptResult.Failed(IOException("Failed to send hatch.voice.call.start"))
+        }
+      } else {
+        admissionSent = true
+        sendEvent(JSONObject().put("type", "hatch.voice.capability.offer").put("end_call_stop", 1))
       }
-      sendEvent(JSONObject().put("type", "hatch.voice.capability.offer").put("end_call_stop", 1))
     }
 
     return try {
@@ -346,10 +375,17 @@ class LiveVoiceCall(
         true
       }
       if (readyOk != true) {
+        if (refusedStatus.get() != 0) admissionSent = false
         AttemptResult.Failed(IOException("Voice call readiness timed out"))
       } else {
         AttemptResult.Ready
       }
+    } catch (e: CancellationException) {
+      attemptSeq.incrementAndGet()
+      stream = null
+      if (refusedStatus.get() != 0) admissionSent = false
+      runCatching { handle.reset("cancelled") }
+      throw e
     } catch (_: FallbackToLegacyException) {
       // Bump attemptSeq before resetting so any delayed onClosed from this stream is ignored.
       attemptSeq.incrementAndGet()
@@ -359,22 +395,27 @@ class LiveVoiceCall(
       Log.i(TAG, "$GADGET_CALLS_PATH returned plain HTTP 404; falling back to $LEGACY_REALTIME_PATH")
       AttemptResult.FallbackToLegacy
     } catch (e: IOException) {
+      if (refusedStatus.get() != 0) admissionSent = false
       AttemptResult.Failed(e)
     } catch (e: Exception) {
+      if (refusedStatus.get() != 0) admissionSent = false
       AttemptResult.Failed(IOException(e.message ?: "Voice call failed", e))
     }
   }
 
   private fun resetGateState() {
     synchronized(gateLock) {
+      gateEpoch++
       replyGate.reset()
       waitingAudio.clear()
       waitingAudioBytes = 0
       waitingTranscripts.clear()
       activeResponseId = null
     }
-    while (playbackQueue.tryReceive().isSuccess) { /* drain stale queued audio */ }
-    playbackEndMs = 0L
+    synchronized(playbackLock) {
+      while (playbackQueue.tryReceive().isSuccess) { /* drain stale queued audio */ }
+      playbackEndMs = 0L
+    }
   }
 
   private fun sendEvent(event: JSONObject): Boolean {
@@ -508,11 +549,12 @@ class LiveVoiceCall(
         }
         "error" -> {
           val errObj = event.optJSONObject("error")
-          val code = errObj?.takeIf { !it.isNull("code") }?.optString("code", "").orEmpty()
-          val type = errObj?.takeIf { !it.isNull("type") }?.optString("type", "").orEmpty()
-          val reason = errObj?.takeIf { !it.isNull("reason") }?.optString("reason", "").orEmpty()
+          val code = CallErrorFormatter.cleanToken(errObj, "code")
+          val type = CallErrorFormatter.cleanToken(errObj, "type")
+          val reason = CallErrorFormatter.cleanToken(errObj, "reason")
           val isTerminal = !readyDeferred.isCompleted ||
             code == "session_dead" ||
+            code == "backend_unavailable" ||
             type == "backend_unavailable" ||
             reason == "voice_gate_denied"
           if (isTerminal) {
@@ -536,19 +578,22 @@ class LiveVoiceCall(
             kind != "response.output_audio_transcript.delta" && kind != "response.audio_transcript.delta" &&
             kind != "response.output_audio_transcript.done" && kind != "response.audio_transcript.done"
           ) {
-            Log.d(TAG, "Voice event: $kind")
+            Log.d(TAG, "Voice event: ${CallErrorFormatter.sanitizeToken(kind)}")
           }
         }
       }
 
       // Feed VoiceReplyGate and collect flush / unheld actions without holding gateLock across callbacks.
+      var epochBefore = 0L
       try {
         synchronized(gateLock) {
+          if (stopped.get() || attemptSeq.get() != attemptId) return
           val wasHolding = replyGate.holding
+          epochBefore = gateEpoch
           replyGate.event(event)
-          val flush = replyGate.takeFlush()
-          if (flush.flushPlaying) shouldFlushPlaying = true
-          if (flush.flushWaiting) clearWaitingBuffersLocked()
+          val eventFlush = replyGate.takeFlush()
+          if (eventFlush.flushPlaying) shouldFlushPlaying = true
+          if (eventFlush.flushWaiting) clearWaitingBuffersLocked()
 
           when (kind) {
             "response.output_audio_transcript.delta", "response.audio_transcript.delta" -> {
@@ -577,7 +622,7 @@ class LiveVoiceCall(
             }
           }
 
-          if (wasHolding && !replyGate.holding && !replyGate.waiting && replyGate.playing) {
+          if (wasHolding && replyGate.isConfirmed) {
             while (waitingAudio.isNotEmpty()) {
               toPlay.add(waitingAudio.removeFirst())
             }
@@ -589,7 +634,11 @@ class LiveVoiceCall(
 
           val pcm = runCatching { audioFromEvent(event) }.getOrNull()
           if (pcm != null && pcm.isNotEmpty() && !stopped.get()) {
-            when (replyGate.audio(event)) {
+            val verdict = replyGate.audio(event)
+            val audioFlush = replyGate.takeFlush()
+            if (audioFlush.flushPlaying) shouldFlushPlaying = true
+            if (audioFlush.flushWaiting) clearWaitingBuffersLocked()
+            when (verdict) {
               VoiceReplyGate.Verdict.PLAY -> toPlay.add(pcm)
               VoiceReplyGate.Verdict.HOLD -> enqueueWaitingAudioLocked(pcm)
               VoiceReplyGate.Verdict.DROP -> Unit
@@ -610,20 +659,26 @@ class LiveVoiceCall(
       if (shouldFlushPlaying) {
         flushPlayingAudio()
       }
-      if (notifyState != null && !stopped.get()) {
+      if (stopped.get() || attemptSeq.get() != attemptId || gateEpoch != epochBefore) continue
+      if (notifyState != null) {
         onStateChanged(notifyState)
       }
       for (t in toEmitTranscripts) {
+        if (stopped.get() || attemptSeq.get() != attemptId || gateEpoch != epochBefore) break
         if (t.isDone) onSubtitleDone(t.id, t.text) else onSubtitleDelta(t.id, t.text)
       }
-      for (pcm in toPlay) {
-        if (stopped.get()) break
-        val durationMs = (pcm.size.toLong() * 1000L) / (SAMPLE_RATE * 2L)
-        if (LiveAudioIo.pcmRms(pcm) > 50.0) {
-          playbackEndMs = advancePlaybackEndMs(playbackEndMs, System.currentTimeMillis(), durationMs)
-          lastActivityMs = System.currentTimeMillis()
+      if (toPlay.isNotEmpty()) {
+        synchronized(playbackLock) {
+          for (pcm in toPlay) {
+            if (stopped.get() || attemptSeq.get() != attemptId || gateEpoch != epochBefore) break
+            val durationMs = (pcm.size.toLong() * 1000L) / (SAMPLE_RATE * 2L)
+            if (LiveAudioIo.pcmRms(pcm) > 50.0) {
+              playbackEndMs = advancePlaybackEndMs(playbackEndMs, System.currentTimeMillis(), durationMs)
+              lastActivityMs = System.currentTimeMillis()
+            }
+            playbackQueue.trySend(pcm)
+          }
         }
-        playbackQueue.trySend(pcm)
       }
     }
   }
@@ -652,9 +707,11 @@ class LiveVoiceCall(
   }
 
   private fun flushPlayingAudio() {
-    playbackEndMs = 0L
-    while (playbackQueue.tryReceive().isSuccess) { /* drain queued audio */ }
-    audioIo?.flushPlayback()
+    synchronized(playbackLock) {
+      playbackEndMs = 0L
+      while (playbackQueue.tryReceive().isSuccess) { /* drain queued audio */ }
+      audioIo?.flushPlayback()
+    }
   }
 
   private suspend fun playbackLoop(io: VoiceAudioPort) {
@@ -714,6 +771,8 @@ class LiveVoiceCall(
     val rid: String?
     synchronized(gateLock) {
       rid = replyGate.openResponse ?: activeResponseId
+      activeResponseId = null
+      gateEpoch++
       replyGate.interrupt()
       clearWaitingBuffersLocked()
       replyGate.takeFlush()
@@ -734,20 +793,27 @@ class LiveVoiceCall(
     if (!cleanedUp.compareAndSet(false, true)) return@withContext
     attemptSeq.incrementAndGet()
 
-    playbackQueue.close()
     synchronized(gateLock) {
+      gateEpoch++
       clearWaitingBuffersLocked()
     }
-    audioIo?.stopRecording()
-    synchronized(jobs) {
-      jobs.forEach { it.cancel() }
-      jobs.clear()
+    playbackQueue.close()
+    val ioToClose: VoiceAudioPort?
+    val jobToJoin: Job?
+    synchronized(lifecycleLock) {
+      ioToClose = audioIo
+      audioIo = null
+      jobToJoin = micJob
+      micJob = null
+      synchronized(jobs) {
+        jobs.forEach { it.cancel() }
+        jobs.clear()
+      }
     }
+    ioToClose?.stopRecording()
     // Wait briefly for micLoop to exit AudioRecord.read() before releasing native resources (API 28).
-    withTimeoutOrNull(500L) { micJob?.join() }
-    micJob = null
-    audioIo?.close()
-    audioIo = null
+    withTimeoutOrNull(500L) { jobToJoin?.join() }
+    ioToClose?.close()
 
     if (admissionSent) {
       val endedMs = maxOf(System.currentTimeMillis(), startedAtMs + 1L)
@@ -776,9 +842,14 @@ class LiveVoiceCall(
       }
     }
 
+    val wireReason = when {
+      reason.startsWith("start_failed:") -> "start_failed"
+      reason.startsWith("error:") -> "error"
+      else -> CallErrorFormatter.sanitizeToken(reason, 64).ifBlank { "closed" }
+    }
     stream?.let { handle ->
       runCatching { handle.sendBody(ByteArray(0), endBody = true) }
-      runCatching { handle.reset(reason) }
+      runCatching { handle.reset(wireReason) }
     }
     stream = null
     onEnded(reason)

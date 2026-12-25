@@ -152,7 +152,12 @@ object LiveCallManager {
         onSubtitleDelta = { id, delta -> appendTurnDelta(TranscriptSpeaker.MUSE, id, delta) },
         onSubtitleDone = { id, full -> finalizeTurn(TranscriptSpeaker.MUSE, id, full) },
         onStateChanged = { msg ->
+          val isCurrent = synchronized(lock) { activeVoice === call }
+          if (!isCurrent) return@LiveVoiceCall
           _state.update {
+            if (it.phase == LiveCallPhase.IDLE || it.phase == LiveCallPhase.ENDING || it.phase == LiveCallPhase.ERROR) {
+              return@update it
+            }
             val isActive = it.phase == LiveCallPhase.ACTIVE || msg.startsWith("Connected")
             it.copy(
               phase = if (isActive) LiveCallPhase.ACTIVE else LiveCallPhase.CONNECTING,
@@ -177,9 +182,17 @@ object LiveCallManager {
               mode = LiveCallMode.VOICE,
               phase = LiveCallPhase.ERROR,
               chatLabel = chatLabel,
-              lastError = reason.removePrefix("error: ").ifBlank { "Voice call failed" },
+              startedAtMs = _state.value.startedAtMs,
+              lastError = reason.removePrefix("error: ").trim().ifBlank { "Voice call failed" },
             )
-          } else if (wasActive && !reason.startsWith("start_failed:")) {
+          } else if (wasActive && reason.startsWith("start_failed:")) {
+            _state.value = LiveCallUiState(
+              mode = LiveCallMode.VOICE,
+              phase = LiveCallPhase.ERROR,
+              chatLabel = chatLabel,
+              lastError = reason.removePrefix("start_failed:").trim().ifBlank { "Voice call failed" },
+            )
+          } else if (wasActive) {
             _state.value = LiveCallUiState(
               mode = LiveCallMode.NONE,
               phase = LiveCallPhase.IDLE,
@@ -256,7 +269,12 @@ object LiveCallManager {
         deviceId = BridgeRepository.nodeId.ifBlank { "homelink-e1890c" },
         threadId = threadId,
         onStateChanged = { msg ->
+          val isCurrent = synchronized(lock) { activeVideo === call }
+          if (!isCurrent) return@LiveVideoCall
           _state.update {
+            if (it.phase == LiveCallPhase.IDLE || it.phase == LiveCallPhase.ENDING || it.phase == LiveCallPhase.ERROR) {
+              return@update it
+            }
             it.copy(
               phase = if (msg.startsWith("Connected")) LiveCallPhase.ACTIVE else LiveCallPhase.CONNECTING,
               statusText = msg,
@@ -279,7 +297,14 @@ object LiveCallManager {
           }
           com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
           museTranscriptFilters.clear()
-          if (wasActive && !reason.startsWith("start_failed:")) {
+          if (wasActive && reason.startsWith("start_failed:")) {
+            _state.value = LiveCallUiState(
+              mode = LiveCallMode.VIDEO,
+              phase = LiveCallPhase.ERROR,
+              chatLabel = chatLabel,
+              lastError = reason.removePrefix("start_failed:").trim().ifBlank { "Video call failed" },
+            )
+          } else if (wasActive) {
             _state.value = LiveCallUiState(
               mode = LiveCallMode.NONE,
               phase = LiveCallPhase.IDLE,

@@ -69,12 +69,14 @@ class VmWakeLimiter(
   private var nextGlobalWakeMs: Long = Long.MIN_VALUE
   private val holds = LinkedHashMap<String, VmHold>()
 
-  private fun syncEpochLocked(pairingEpoch: Long) {
-    if (ownerEpoch != pairingEpoch) {
+  private fun syncEpochLocked(pairingEpoch: Long): Boolean {
+    if (ownerEpoch == Long.MIN_VALUE || pairingEpoch > ownerEpoch) {
       ownerEpoch = pairingEpoch
       nextGlobalWakeMs = Long.MIN_VALUE
       holds.clear()
+      return true
     }
+    return pairingEpoch == ownerEpoch
   }
 
   private fun jittered(durationMs: Long): Long {
@@ -94,7 +96,7 @@ class VmWakeLimiter(
   @Synchronized
   fun canWake(pairingEpoch: Long, vmId: String): Boolean {
     if (vmId.isBlank()) return false
-    syncEpochLocked(pairingEpoch)
+    if (!syncEpochLocked(pairingEpoch)) return false
     val now = clockMs()
     if (now < nextGlobalWakeMs) return false
     val hold = holds[vmId]
@@ -105,7 +107,7 @@ class VmWakeLimiter(
   @Synchronized
   fun markWakeStarted(pairingEpoch: Long, vmId: String) {
     if (vmId.isBlank()) return
-    syncEpochLocked(pairingEpoch)
+    if (!syncEpochLocked(pairingEpoch)) return
     val now = clockMs()
     nextGlobalWakeMs = now + jittered(FLOOR_MS)
     getOrCreateHoldLocked(vmId, now)

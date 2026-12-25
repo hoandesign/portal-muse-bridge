@@ -75,7 +75,7 @@ class LiveVideoCall(
   @Volatile private var admissionSent = false
 
   private var mediaSession: RtcMediaSession? = null
-  private var audioIo: LiveAudioIo? = null
+  @Volatile private var audioIo: LiveAudioIo? = null
   private var attachedSurface: Surface? = null
   private var videoDecoder: H264SurfaceDecoder? = null
   private val decoderLock = Any()
@@ -145,6 +145,10 @@ class LiveVideoCall(
       onStateChanged("Connecting ICE/SRTP…")
       val io = LiveAudioIo(RtcMediaSession.OPUS_SAMPLE_RATE)
       io.start()
+      if (stopped.get()) {
+        runCatching { io.close() }
+        throw CancellationException("Call cancelled during audio init")
+      }
       audioIo = io
 
       val session = RtcMediaSession(
@@ -202,7 +206,7 @@ class LiveVideoCall(
       cleanup("user_hangup")
       throw e
     } catch (e: Exception) {
-      Log.w(TAG, "LiveVideoCall start failed", e)
+      Log.w(TAG, "LiveVideoCall start failed: ${e.javaClass.simpleName}")
       cleanup("start_failed: ${e.message}")
       Result.failure(e)
     }
@@ -211,20 +215,16 @@ class LiveVideoCall(
   private fun extractResult(response: Pair<Int, String>, what: String): JSONObject {
     val (status, body) = response
     if (status !in 200..299) {
+      val parsed = CallErrorFormatter.parseError(body)
       val msg = CallErrorFormatter.formatHttpError(what, status, body)
-      Log.w(TAG, msg)
+      Log.w(TAG, "$what refused: HTTP $status (reason=${parsed?.reason.orEmpty()}, code=${parsed?.code.orEmpty()})")
       throw IOException(msg)
     }
     val root = runCatching { JSONObject(body) }.getOrNull()
       ?: throw IOException("$what returned invalid JSON")
     if (!root.optBoolean("ok", false)) {
       val parsed = CallErrorFormatter.parseError(body)
-      val msg = if (parsed != null && (parsed.reason == "voice_gate_denied" || parsed.code == "backend_unavailable" || parsed.type == "backend_unavailable")) {
-        CallErrorFormatter.formatHttpError(what, status, body)
-      } else {
-        val detail = body.trim().take(240)
-        "$what rejected (ok=false)${if (detail.isNotEmpty()) ": $detail" else ""}"
-      }
+      val msg = CallErrorFormatter.formatHttpError(what, status, body)
       Log.w(TAG, "$what rejected (ok=false, reason=${parsed?.reason.orEmpty()}, code=${parsed?.code.orEmpty()})")
       throw IOException(msg)
     }

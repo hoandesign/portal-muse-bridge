@@ -18,6 +18,7 @@ import com.portal.pebblebridge.muse.BodyChunk
 import com.portal.pebblebridge.muse.ChatEvent
 import com.portal.pebblebridge.muse.CipherState
 import com.portal.pebblebridge.muse.ControlDecoder
+import com.portal.pebblebridge.muse.LineBuffer
 import com.portal.pebblebridge.muse.MuseErrorReporter
 import com.portal.pebblebridge.muse.MuseHttp
 import com.portal.pebblebridge.muse.MuseLinkClient
@@ -63,6 +64,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -1175,5 +1177,35 @@ class MuseUpstreamSyncTest {
 
     assertEquals("Final", turn.text())
     assertTrue(turn.whole())
+  }
+
+  @Test
+  fun vmWakeLimiterRejectsStalePairingEpochWithoutWipingHolds() {
+    var now = 1_760_000_000_000L
+    val limiter = VmWakeLimiter(clockMs = { now }, jitterFactor = { 0.0 })
+
+    assertTrue(limiter.canWake(3L, "vm-b"))
+    limiter.markWakeStarted(3L, "vm-b")
+    limiter.recordResult(3L, "vm-b", 403)
+    assertFalse(limiter.canWake(3L, "vm-b"))
+
+    assertFalse("Stale epoch canWake must return false", limiter.canWake(1L, "vm-a"))
+    limiter.markWakeStarted(1L, "vm-a")
+    limiter.recordResult(1L, "vm-a", 200)
+
+    assertFalse("Stale epoch must not wipe vm-b 403 hold or floor", limiter.canWake(3L, "vm-b"))
+    now += VmWakeLimiter.FLOOR_MS
+    assertFalse("vm-b 10m hold must still be active after floor elapses", limiter.canWake(3L, "vm-b"))
+    assertTrue("vm-a should be wakeable under epoch 3 once floor elapses", limiter.canWake(3L, "vm-a"))
+  }
+
+  @Test
+  fun lineBufferClearsBufferAfterOversizedLineError() {
+    val buffer = LineBuffer(maxLine = 16)
+    assertThrows(IllegalArgumentException::class.java) {
+      buffer.feed("a".repeat(20).toByteArray(Charsets.UTF_8))
+    }
+    val lines = buffer.feed("{\"ok\":true}\n".toByteArray(Charsets.UTF_8))
+    assertEquals(listOf("{\"ok\":true}"), lines)
   }
 }

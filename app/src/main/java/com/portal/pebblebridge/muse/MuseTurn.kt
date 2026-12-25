@@ -130,7 +130,10 @@ class LineBuffer(private val maxLine: Int = 256 * 1024) {
       lines += String(buf, 0, end, Charsets.UTF_8)
       buf = buf.copyOfRange(end + 1, buf.size)
     }
-    require(buf.size <= maxLine) { "event line too long" }
+    if (buf.size > maxLine) {
+      buf = ByteArray(0)
+      throw IllegalArgumentException("event line too long")
+    }
     return lines
   }
 }

@@ -216,7 +216,7 @@ fun LiveCallOverlay() {
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
         Text(
-          "Call Could Not Start",
+          if (call.startedAtMs > 0L) "Call Interrupted" else "Call Could Not Start",
           color = Color(0xFFF87171),
           fontSize = 20.sp,
           fontWeight = FontWeight.Bold,

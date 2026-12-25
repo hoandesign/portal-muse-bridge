@@ -8,16 +8,34 @@ import org.json.JSONObject
  */
 object CallErrorFormatter {
 
+  private const val MAX_TOKEN_LEN = 64
+  private const val MAX_PLAIN_BODY_LEN = 120
+
   data class ParsedError(
     val reason: String = "",
     val code: String = "",
     val type: String = "",
   )
 
-  private fun JSONObject.optCleanString(key: String): String {
-    if (!has(key) || isNull(key)) return ""
-    val value = opt(key)
-    return if (value is String) value.trim() else ""
+  /** Strips ASCII control characters (`< 0x20` and `0x7F`), trims, and bounds length for logs and UI. */
+  fun sanitizeToken(raw: String, maxLen: Int = MAX_TOKEN_LEN): String {
+    val sb = StringBuilder(minOf(raw.length, maxLen))
+    for (ch in raw) {
+      if (ch.code < 0x20 || ch.code == 0x7F) {
+        if (sb.isNotEmpty() && sb[sb.length - 1] != ' ') sb.append(' ')
+      } else {
+        sb.append(ch)
+      }
+      if (sb.length >= maxLen) break
+    }
+    return sb.toString().trim()
+  }
+
+  /** Reads a strict JSON string field (ignoring non-string types) and sanitizes it. */
+  fun cleanToken(obj: JSONObject?, key: String, maxLen: Int = MAX_TOKEN_LEN): String {
+    if (obj == null || !obj.has(key) || obj.isNull(key)) return ""
+    val value = obj.opt(key)
+    return if (value is String) sanitizeToken(value, maxLen) else ""
   }
 
   /** Extracts structured `(reason, code, type)` from a nested `error` object or top-level JSON. */
@@ -26,12 +44,9 @@ object CallErrorFormatter {
     if (!trimmed.startsWith("{")) return null
     val root = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
     val errObj = root.optJSONObject("error")
-    val reason = errObj?.optCleanString("reason").orEmpty()
-      .ifEmpty { root.optCleanString("reason") }
-    val code = errObj?.optCleanString("code").orEmpty()
-      .ifEmpty { root.optCleanString("code") }
-    val type = errObj?.optCleanString("type").orEmpty()
-      .ifEmpty { root.optCleanString("type") }
+    val reason = cleanToken(errObj, "reason").ifEmpty { cleanToken(root, "reason") }
+    val code = cleanToken(errObj, "code").ifEmpty { cleanToken(root, "code") }
+    val type = cleanToken(errObj, "type").ifEmpty { cleanToken(root, "type") }
     if (reason.isEmpty() && code.isEmpty() && type.isEmpty()) return null
     return ParsedError(reason = reason, code = code, type = type)
   }
@@ -44,7 +59,7 @@ object CallErrorFormatter {
       body.contains("\"voice_gate_denied\"")
   }
 
-  /** Formats a refused HTTP response into a concise, actionable message (max 240 chars fallback). */
+  /** Formats a refused HTTP response into a concise, actionable message without leaking JSON `error.message`. */
   fun formatHttpError(route: String, status: Int, body: String): String {
     val parsed = parseError(body)
     return when {
@@ -65,8 +80,13 @@ object CallErrorFormatter {
         if (label.isNotEmpty()) {
           "$route refused: HTTP $status ($label)"
         } else {
-          val detail = body.trim().take(240)
-          "$route refused: HTTP $status" + if (detail.isNotEmpty()) ": $detail" else ""
+          val trimmed = body.trim()
+          if (trimmed.startsWith("{")) {
+            "$route refused: HTTP $status"
+          } else {
+            val detail = sanitizeToken(trimmed, MAX_PLAIN_BODY_LEN)
+            "$route refused: HTTP $status" + if (detail.isNotEmpty()) ": $detail" else ""
+          }
         }
       }
     }
@@ -74,9 +94,9 @@ object CallErrorFormatter {
 
   /** Formats a terminal NDJSON `error` event without logging or rendering raw server `message`. */
   fun formatStreamError(code: String, type: String, reason: String): String {
-    val c = code.trim()
-    val t = type.trim()
-    val r = reason.trim()
+    val c = sanitizeToken(code)
+    val t = sanitizeToken(type)
+    val r = sanitizeToken(reason)
     return when {
       r == "voice_gate_denied" ->
         "Live calls are not enabled for this Muse account or VM (voice_gate_denied)."

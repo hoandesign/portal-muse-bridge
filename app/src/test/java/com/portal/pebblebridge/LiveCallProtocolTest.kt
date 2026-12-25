@@ -376,6 +376,39 @@ class LiveCallProtocolTest {
   }
 
   @Test
+  fun callErrorFormatterHidesJsonMessageAndSanitizesStructuredFields() {
+    val msgOnlyJson = """{"ok":false,"error":{"message":"Bearer super-secret-token"}}"""
+    val msgOnlyOut = CallErrorFormatter.formatHttpError("/api/gadget/voice/calls", 500, msgOnlyJson)
+    assertFalse("Must not echo raw JSON error.message: $msgOnlyOut", msgOnlyOut.contains("super-secret-token"))
+
+    val bareMsgJson = """{"error":{"message":"private-stack-trace"}}"""
+    val bareMsgOut = CallErrorFormatter.formatHttpError("/api/gadget/voice/calls", 502, bareMsgJson)
+    assertFalse("Must not echo bare JSON error.message: $bareMsgOut", bareMsgOut.contains("private-stack-trace"))
+
+    val dirtyHttpJson = JSONObject()
+      .put("ok", false)
+      .put(
+        "error",
+        JSONObject()
+          .put("reason", "bad_reason\r\nFAKE_REASON")
+          .put("code", "bad_code\r\nFAKE_" + "A".repeat(400))
+          .put("type", "bad_type\nFAKE_TYPE"),
+      )
+      .toString()
+    val dirtyHttpOut = CallErrorFormatter.formatHttpError("/api/gadget/voice/calls", 500, dirtyHttpJson)
+    assertFalse("HTTP error must strip CR/LF: $dirtyHttpOut", dirtyHttpOut.contains('\r') || dirtyHttpOut.contains('\n'))
+    assertTrue("HTTP error must bound length (got ${dirtyHttpOut.length})", dirtyHttpOut.length <= 240)
+
+    val dirtyStreamOut = CallErrorFormatter.formatStreamError(
+      code = "bad_code\r\nINJECTED_" + "B".repeat(400),
+      type = "bad_type\nX",
+      reason = "bad_reason\rY",
+    )
+    assertFalse("Stream error must strip CR/LF: $dirtyStreamOut", dirtyStreamOut.contains('\r') || dirtyStreamOut.contains('\n'))
+    assertTrue("Stream error must bound length (got ${dirtyStreamOut.length})", dirtyStreamOut.length <= 240)
+  }
+
+  @Test
   fun voiceReplyGateFencesStaleProvidersHoldsPendingTurnsAndTracksWords() {
     val gate = VoiceReplyGate()
     fun cav(id: String) = JSONObject().put("type", "continuous_audio_video.delta").put("response_id", id)

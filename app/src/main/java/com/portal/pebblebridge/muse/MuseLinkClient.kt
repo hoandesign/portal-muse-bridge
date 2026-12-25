@@ -71,6 +71,11 @@ class MuseLinkClient(
       .retryOnConnectionFailure(true)
       .withSameOriginRedirects()
       .build()
+
+    private val wakeClient: OkHttpClient = sharedClient.newBuilder()
+      .readTimeout(15, TimeUnit.SECONDS)
+      .callTimeout(20, TimeUnit.SECONDS)
+      .build()
   }
 
   private val _linkState = MutableStateFlow(LinkState.DISCONNECTED)
@@ -81,6 +86,8 @@ class MuseLinkClient(
   private var loopJob: Job? = null
   @Volatile
   private var postRegisterJob: Job? = null
+  @Volatile
+  private var wakeJob: Job? = null
   private val isRunning = AtomicBoolean(false)
   private val reconnectTrigger = Channel<Unit>(Channel.CONFLATED)
   /** Whether the last fetch_vms ended with the device token rejected (401/403). */
@@ -165,6 +172,8 @@ class MuseLinkClient(
     val ws = synchronized(sendLock) {
       postRegisterJob?.cancel()
       postRegisterJob = null
+      wakeJob?.cancel()
+      wakeJob = null
       activeWebSocket
     }
     router.closeAll()
@@ -189,6 +198,10 @@ class MuseLinkClient(
     isRunning.set(false)
     loopJob?.cancel()
     loopJob = null
+    synchronized(sendLock) {
+      wakeJob?.cancel()
+      wakeJob = null
+    }
     closeWebSocket()
     setLinkState(LinkState.DISCONNECTED)
   }
@@ -310,13 +323,20 @@ class MuseLinkClient(
           registered = false
         } else if (
           VmWakeLimiter.isVmUnreachableStatus(lastUpgradeStatus) &&
+          BridgeRepository.pairingEpoch == pairingEpoch &&
           BridgeRepository.config.value.museAccessToken.isNotBlank() &&
-          wakeLimiter.canWake(pairingEpoch, vm.vmId)
+          wakeLimiter.canWake(pairingEpoch, MuseVmSelector.vmSessionId(vm.vmId, vm.vmWsUrl) ?: vm.vmId)
         ) {
-          wakeLimiter.markWakeStarted(pairingEpoch, vm.vmId)
+          val targetVmId = MuseVmSelector.vmSessionId(vm.vmId, vm.vmWsUrl) ?: vm.vmId
+          wakeLimiter.markWakeStarted(pairingEpoch, targetVmId)
           val wakeConfig = BridgeRepository.config.value
-          scope.launch(Dispatchers.IO) {
-            wakeVm(wakeConfig, vm.vmId, pairingEpoch)
+          if (BridgeRepository.pairingEpoch == pairingEpoch) {
+            synchronized(sendLock) {
+              wakeJob?.cancel()
+              wakeJob = scope.launch(Dispatchers.IO) {
+                wakeVm(wakeConfig, targetVmId, pairingEpoch)
+              }
+            }
           }
         }
       } catch (e: Exception) {
@@ -336,7 +356,9 @@ class MuseLinkClient(
 
   /** Best-effort wake request for a suspended VM (upstream d2d33aff, 78178573). Never revokes tokens. */
   internal suspend fun wakeVm(config: BridgeConfig, vmId: String, pairingEpoch: Long) = withContext(Dispatchers.IO) {
-    if (config.museAccessToken.isBlank() || vmId.isBlank()) return@withContext
+    if (config.museAccessToken.isBlank() || vmId.isBlank() || BridgeRepository.pairingEpoch != pairingEpoch) {
+      return@withContext
+    }
     val root = MuseServerHosts.apiRoot(config.museApiUrl)
     val url = "$root/vm/wake"
     val body = JSONObject().put("vm_id", vmId).toString()
@@ -349,7 +371,7 @@ class MuseLinkClient(
       .post(body)
       .build()
     try {
-      sharedClient.newCall(req).execute().use { resp ->
+      wakeClient.newCall(req).execute().use { resp ->
         wakeLimiter.recordResult(
           pairingEpoch = pairingEpoch,
           vmId = vmId,
@@ -414,7 +436,7 @@ class MuseLinkClient(
           val wsUrl = if (item.isNull("vm_ws_url")) "" else item.optString("vm_ws_url")
           val token = if (item.isNull("vm_auth_token")) "" else item.optString("vm_auth_token")
           val isDef = item.optBoolean("default", false)
-          if (token.isNotBlank() && MuseVmSelector.vmSessionId(id, wsUrl) != null) {
+          if (token.isNotBlank()) {
             vms.add(VmInfo(id, wsUrl, token, isDef))
           }
         }
@@ -435,7 +457,8 @@ class MuseLinkClient(
     // Like the SDK's service.py: always the pairing's noise_host (or the default),
     // never vm_ws_url, whose per-VM hostname does not resolve.
     val host = MuseServerHosts.noiseHost(BridgeRepository.config.value.museNoiseHost)
-    val wsUrl = "wss://$host/v1/noise?vm_id=${java.net.URLEncoder.encode(vm.vmId, "UTF-8")}&app_id=hatch-web"
+    val sessionVmId = MuseVmSelector.vmSessionId(vm.vmId, vm.vmWsUrl) ?: vm.vmId
+    val wsUrl = "wss://$host/v1/noise?vm_id=${java.net.URLEncoder.encode(sessionVmId, "UTF-8")}&app_id=hatch-web"
 
     Log.i(TAG, "Connecting WebSocket to $wsUrl")
     val req = Request.Builder()

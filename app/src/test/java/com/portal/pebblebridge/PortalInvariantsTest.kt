@@ -198,4 +198,89 @@ class PortalInvariantsTest {
       )
     }
   }
+
+  @Test
+  fun voiceReplyGateMustDrainTakeFlushAfterEveryFeed() {
+    // PR #11 (§2 #1): VoiceReplyGate.event(), .audio(), and .interrupt() populate
+    // flushPlaying/flushWaiting; omitting takeFlush() drops or delays interruption flushes.
+    val voiceFile = File(mainKotlinDir(), "call/LiveVoiceCall.kt")
+    assertTrue("LiveVoiceCall.kt must exist", voiceFile.isFile)
+    val lines = stripComments(voiceFile.readText()).lines()
+    val feedPattern = Regex("""\breplyGate\.(?:event|audio|interrupt)\s*\(""")
+    val violations = lines.mapIndexedNotNull { idx, line ->
+      if (!feedPattern.containsMatchIn(line)) return@mapIndexedNotNull null
+      val window = lines.subList(idx, minOf(idx + 4, lines.size)).joinToString("\n")
+      if (window.contains("replyGate.takeFlush()")) null else "line ${idx + 1}: ${line.trim()}"
+    }
+    assertTrue(
+      "Every replyGate.event()/audio()/interrupt() call must drain replyGate.takeFlush() immediately afterward: $violations",
+      violations.isEmpty(),
+    )
+  }
+
+  @Test
+  fun liveCallManagerMustRouteStartFailedToError() {
+    // PR #11 (§3 #2): LiveVoiceCall/LiveVideoCall invoke onEnded("start_failed: ...") before
+    // returning Result.failure; both onEnded handlers must transition to LiveCallPhase.ERROR.
+    val managerFile = File(mainKotlinDir(), "call/LiveCallManager.kt")
+    assertTrue("LiveCallManager.kt must exist", managerFile.isFile)
+    val code = stripComments(managerFile.readText())
+    val handlerPattern = Regex("""reason\.startsWith\(\s*"start_failed:"\s*\)[\s\S]{0,220}LiveCallPhase\.ERROR""")
+    val matches = handlerPattern.findAll(code).count()
+    assertTrue(
+      "LiveCallManager.kt must map start_failed: to LiveCallPhase.ERROR for both voice and video calls (found $matches)",
+      matches >= 2,
+    )
+  }
+
+  @Test
+  fun callErrorsMustNotEchoJsonBodiesOrLogRawVideoExceptions() {
+    // PR #11 (§2 #2, §4 #1): Never echo raw JSON error bodies or log raw server error.message.
+    val formatterFile = File(mainKotlinDir(), "call/CallErrorFormatter.kt")
+    assertTrue("CallErrorFormatter.kt must exist", formatterFile.isFile)
+    val formatterCode = stripComments(formatterFile.readText())
+    assertFalse(
+      "CallErrorFormatter.kt must not log server error payloads directly",
+      Regex("""\bLog\.[vdiwe]\s*\(""").containsMatchIn(formatterCode),
+    )
+    assertTrue(
+      "CallErrorFormatter.formatHttpError must suppress raw JSON bodies starting with '{'",
+      formatterCode.contains("trimmed.startsWith(\"{\")") &&
+        formatterCode.contains("\"\$route refused: HTTP \$status\""),
+    )
+
+    val videoFile = File(mainKotlinDir(), "call/LiveVideoCall.kt")
+    assertTrue("LiveVideoCall.kt must exist", videoFile.isFile)
+    val videoCode = stripComments(videoFile.readText())
+    val rawVideoLog = Regex(
+      "\\bLog\\.[vdiwe]\\s*\\([^)\\n]*(?:\\$(?:e|body|msg|detail)\\b(?!\\.javaClass)|\\$\\{(?:e|body|msg|detail)(?:\\.message)?\\}|,\\s*e\\s*\\))"
+    )
+    assertFalse(
+      "LiveVideoCall.kt must not log raw exception/body/message values (use e.javaClass.simpleName and parsed reason/code)",
+      rawVideoLog.containsMatchIn(videoCode),
+    )
+  }
+
+  @Test
+  fun vmWakeLimiterSyncEpochMustBeMonotonic() {
+    // PR #11 (§2 #4, §3 #8, §4 #2): Stale pairingEpoch values must never rewind ownerEpoch or wipe holds.
+    val limiterFile = File(mainKotlinDir(), "muse/VmWakeLimiter.kt")
+    assertTrue("VmWakeLimiter.kt must exist", limiterFile.isFile)
+    val code = stripComments(limiterFile.readText())
+    val body = Regex("""fun\s+syncEpochLocked\s*\([^)]*\)\s*:\s*Boolean\s*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}""")
+      .find(code)?.groupValues?.get(1)
+      ?: error("VmWakeLimiter.syncEpochLocked not found")
+    assertTrue(
+      "VmWakeLimiter.syncEpochLocked must only advance on pairingEpoch > ownerEpoch",
+      body.contains("pairingEpoch > ownerEpoch"),
+    )
+    assertTrue(
+      "VmWakeLimiter.syncEpochLocked must reject stale epochs (return pairingEpoch == ownerEpoch)",
+      body.contains("return pairingEpoch == ownerEpoch"),
+    )
+    assertFalse(
+      "VmWakeLimiter.syncEpochLocked must not reset holds on != (allows epoch rewind)",
+      body.contains("!="),
+    )
+  }
 }
