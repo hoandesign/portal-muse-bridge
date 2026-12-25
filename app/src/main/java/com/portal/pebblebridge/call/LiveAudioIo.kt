@@ -13,11 +13,21 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sqrt
 
+/** Audio I/O abstraction so [LiveVoiceCall] can be tested on the JVM without Android AudioRecord/AudioTrack. */
+interface VoiceAudioPort {
+  fun start()
+  fun stopRecording()
+  fun readFrame(buffer: ByteArray): Int
+  fun writePcm(pcm: ByteArray)
+  fun flushPlayback()
+  fun close()
+}
+
 /**
  * Full-duplex Android `AudioRecord` + `AudioTrack` wrapper for Live Voice (24 kHz) and
  * Live Video (48 kHz) calls on Meta Portal, with hardware AEC/NS when available.
  */
-class LiveAudioIo(val sampleRate: Int) {
+class LiveAudioIo(val sampleRate: Int) : VoiceAudioPort {
   companion object {
     private const val TAG = "LiveAudioIo"
 
@@ -41,7 +51,7 @@ class LiveAudioIo(val sampleRate: Int) {
   private val playLock = Any()
 
   @SuppressLint("MissingPermission")
-  fun start() {
+  override fun start() {
     val recMin = AudioRecord.getMinBufferSize(
       sampleRate,
       AudioFormat.CHANNEL_IN_MONO,
@@ -106,12 +116,12 @@ class LiveAudioIo(val sampleRate: Int) {
   }
 
   /** Stops recording without releasing native resources, safely unblocking any active [readFrame]. */
-  fun stopRecording() {
+  override fun stopRecording() {
     runCatching { audioRecord?.stop() }
   }
 
   /** Reads exactly [buffer.size] bytes from the microphone, returning bytes read (or <= 0 on stop). */
-  fun readFrame(buffer: ByteArray): Int {
+  override fun readFrame(buffer: ByteArray): Int {
     val rec = audioRecord ?: return -1
     var offset = 0
     while (offset < buffer.size) {
@@ -122,7 +132,7 @@ class LiveAudioIo(val sampleRate: Int) {
     return offset
   }
 
-  fun writePcm(pcm: ByteArray) {
+  override fun writePcm(pcm: ByteArray) {
     synchronized(playLock) {
       val track = audioTrack ?: return
       if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
@@ -132,7 +142,7 @@ class LiveAudioIo(val sampleRate: Int) {
     }
   }
 
-  fun flushPlayback() {
+  override fun flushPlayback() {
     synchronized(playLock) {
       val track = audioTrack ?: return
       runCatching {
@@ -143,7 +153,7 @@ class LiveAudioIo(val sampleRate: Int) {
     }
   }
 
-  fun close() {
+  override fun close() {
     runCatching { aec?.release() }
     aec = null
     runCatching { ns?.release() }

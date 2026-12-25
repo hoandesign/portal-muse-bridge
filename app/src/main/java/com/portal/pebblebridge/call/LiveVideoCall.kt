@@ -210,16 +210,23 @@ class LiveVideoCall(
 
   private fun extractResult(response: Pair<Int, String>, what: String): JSONObject {
     val (status, body) = response
-    val detail = body.trim().take(240)
     if (status !in 200..299) {
-      Log.w(TAG, "$what failed (HTTP $status): $detail")
-      throw IOException("$what failed (HTTP $status)${if (detail.isNotEmpty()) ": $detail" else ""}")
+      val msg = CallErrorFormatter.formatHttpError(what, status, body)
+      Log.w(TAG, msg)
+      throw IOException(msg)
     }
     val root = runCatching { JSONObject(body) }.getOrNull()
       ?: throw IOException("$what returned invalid JSON")
     if (!root.optBoolean("ok", false)) {
-      Log.w(TAG, "$what rejected (ok=false): $detail")
-      throw IOException("$what rejected (ok=false)${if (detail.isNotEmpty()) ": $detail" else ""}")
+      val parsed = CallErrorFormatter.parseError(body)
+      val msg = if (parsed != null && (parsed.reason == "voice_gate_denied" || parsed.code == "backend_unavailable" || parsed.type == "backend_unavailable")) {
+        CallErrorFormatter.formatHttpError(what, status, body)
+      } else {
+        val detail = body.trim().take(240)
+        "$what rejected (ok=false)${if (detail.isNotEmpty()) ": $detail" else ""}"
+      }
+      Log.w(TAG, "$what rejected (ok=false, reason=${parsed?.reason.orEmpty()}, code=${parsed?.code.orEmpty()})")
+      throw IOException(msg)
     }
     return root.optJSONObject("result") ?: throw IOException("$what missing result")
   }

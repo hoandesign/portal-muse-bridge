@@ -55,8 +55,8 @@ class MuseBleProtocolTest {
     // 4. BLE name must be MuseGadget followed by uppercase suffix
     assertEquals("BLE name must match MuseGadget + uppercase suffix", "MuseGadget" + manager.deviceSuffix.uppercase(), manager.bleName)
 
-    // 5. Node ID must be homelink- followed by lowercase suffix
-    assertEquals("Node ID must match homelink- + lowercase suffix", "homelink-" + manager.deviceSuffix, manager.nodeId)
+    // 5. Node ID for new unpaired devices must default to gadget- followed by lowercase suffix (upstream #575)
+    assertEquals("Node ID must match gadget- + lowercase suffix", "gadget-" + manager.deviceSuffix, manager.nodeId)
 
     // 6. Device ID must be hatch-link: + mac
     assertEquals("Device ID must match hatch-link: + mac", "hatch-link:" + manager.deviceMac, manager.deviceId)

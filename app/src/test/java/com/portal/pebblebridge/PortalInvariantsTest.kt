@@ -163,6 +163,26 @@ class PortalInvariantsTest {
   }
 
   @Test
+  fun liveVoiceCallsUseGadgetApiService6() {
+    // Upstream PRs #879 / #882: gadget live voice calls moved to /api/gadget/voice/calls* on SERVICE_GADGET (6).
+    val voiceFile = File(mainKotlinDir(), "call/LiveVoiceCall.kt")
+    assertTrue("LiveVoiceCall.kt must exist", voiceFile.isFile)
+    val code = stripComments(voiceFile.readText())
+    assertTrue(
+      "LiveVoiceCall.kt must use /api/gadget/voice/calls",
+      code.contains("/api/gadget/voice/calls"),
+    )
+    assertTrue(
+      "LiveVoiceCall.kt must use /api/gadget/voice/calls/end",
+      code.contains("/api/gadget/voice/calls/end"),
+    )
+    assertTrue(
+      "LiveVoiceCall.kt must route Gadget API voice calls on NoiseServiceType.GADGET",
+      code.contains("NoiseServiceType.GADGET"),
+    )
+  }
+
+  @Test
   fun tokenClientsMustDisableUncheckedAutoRedirects() {
     // Upstream #565 / #570 / #574: token-bearing OkHttp clients must use withSameOriginRedirects().
     val clientFiles = listOf(

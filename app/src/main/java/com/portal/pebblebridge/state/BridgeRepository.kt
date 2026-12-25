@@ -22,6 +22,7 @@ object BridgeRepository {
   private const val KEY_MUSE_ACCESS_TOKEN = "pref_muse_access_token"
   private const val KEY_MUSE_REFRESH_TOKEN = "pref_muse_refresh_token"
   private const val KEY_MUSE_NOISE_HOST = "pref_muse_noise_host"
+  private const val KEY_MUSE_PREFERRED_VM_ID = "pref_muse_preferred_vm_id"
   private const val KEY_MUSE_SESSION = "pref_muse_session"
   private const val KEY_MUSE_API_URL = "pref_muse_api_url"
   private const val KEY_PAIRED_NODE_ID = "pref_paired_node_id"
@@ -177,6 +178,7 @@ object BridgeRepository {
     var savedAccessToken = prefs.getString(KEY_MUSE_ACCESS_TOKEN, "") ?: ""
     val savedRefreshToken = prefs.getString(KEY_MUSE_REFRESH_TOKEN, "") ?: ""
     val savedNoiseHost = prefs.getString(KEY_MUSE_NOISE_HOST, "") ?: ""
+    val savedPreferredVmId = prefs.getString(KEY_MUSE_PREFERRED_VM_ID, "") ?: ""
     val savedMuseSession = if (prefs.contains(KEY_MUSE_SESSION)) prefs.getString(KEY_MUSE_SESSION, "") ?: "" else BuildConfig.DEFAULT_MUSE_SESSION_ID
     val savedMuseApiUrl = prefs.getString(KEY_MUSE_API_URL, null)?.takeIf { it.isNotBlank() } ?: BuildConfig.DEFAULT_MUSE_API_URL.ifBlank { "https://api.muse.ai" }
     val savedPort = prefs.getInt(KEY_PORT, 8787)
@@ -214,6 +216,7 @@ object BridgeRepository {
       museSessionId = savedMuseSession,
       museApiUrl = savedMuseApiUrl,
       museNoiseHost = savedNoiseHost,
+      musePreferredVmId = savedPreferredVmId,
       zaloBotToken = savedZaloBotToken,
       zaloAllowedChatIds = savedZaloAllowedChatIds,
     )
@@ -308,6 +311,7 @@ object BridgeRepository {
       putString(KEY_MUSE_SESSION, newConfig.museSessionId)
       putString(KEY_MUSE_API_URL, newConfig.museApiUrl)
       putString(KEY_MUSE_NOISE_HOST, newConfig.museNoiseHost)
+      putString(KEY_MUSE_PREFERRED_VM_ID, newConfig.musePreferredVmId)
       putString(KEY_ZALO_BOT_TOKEN, newConfig.zaloBotToken)
       putString(KEY_ZALO_ALLOWED_CHAT_IDS, newConfig.zaloAllowedChatIds)
       apply()

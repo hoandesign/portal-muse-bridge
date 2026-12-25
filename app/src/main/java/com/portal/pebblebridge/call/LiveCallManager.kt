@@ -136,7 +136,9 @@ object LiveCallManager {
       )
       return
     }
-    val (threadId, chatLabel) = configuredThreadId()
+    // Gadget API voice calls always join Main Chat (and legacy side-chat thread_id goes unanswered, upstream #598).
+    val threadId: String? = null
+    val chatLabel = "Main Chat"
     val micOwner = "live_call:${callSeq.incrementAndGet()}"
     synchronized(lock) {
       if (activeVoice != null || activeVideo != null) return
@@ -151,8 +153,9 @@ object LiveCallManager {
         onSubtitleDone = { id, full -> finalizeTurn(TranscriptSpeaker.MUSE, id, full) },
         onStateChanged = { msg ->
           _state.update {
+            val isActive = it.phase == LiveCallPhase.ACTIVE || msg.startsWith("Connected")
             it.copy(
-              phase = if (msg.startsWith("Connected")) LiveCallPhase.ACTIVE else LiveCallPhase.CONNECTING,
+              phase = if (isActive) LiveCallPhase.ACTIVE else LiveCallPhase.CONNECTING,
               statusText = msg,
               startedAtMs = if (msg.startsWith("Connected") && it.startedAtMs == 0L) System.currentTimeMillis() else it.startedAtMs,
             )
@@ -169,7 +172,14 @@ object LiveCallManager {
           }
           com.portal.pebblebridge.home.WakeWordEngine.releaseExternalMic(micOwner)
           museTranscriptFilters.clear()
-          if (wasActive && !reason.startsWith("start_failed:")) {
+          if (wasActive && reason.startsWith("error: ")) {
+            _state.value = LiveCallUiState(
+              mode = LiveCallMode.VOICE,
+              phase = LiveCallPhase.ERROR,
+              chatLabel = chatLabel,
+              lastError = reason.removePrefix("error: ").ifBlank { "Voice call failed" },
+            )
+          } else if (wasActive && !reason.startsWith("start_failed:")) {
             _state.value = LiveCallUiState(
               mode = LiveCallMode.NONE,
               phase = LiveCallPhase.IDLE,

@@ -1,7 +1,9 @@
 package com.portal.pebblebridge
 
+import com.portal.pebblebridge.call.CallErrorFormatter
 import com.portal.pebblebridge.call.LiveAudioIo
 import com.portal.pebblebridge.call.LiveVoiceCall
+import com.portal.pebblebridge.call.VoiceReplyGate
 import com.portal.pebblebridge.call.rtc.H264Depacketizer
 import com.portal.pebblebridge.call.rtc.RtpH264
 import com.portal.pebblebridge.call.rtc.SrtpException
@@ -327,5 +329,171 @@ class LiveCallProtocolTest {
     assertFalse(videoJoin.getBoolean("proactive_greeting_enabled"))
     assertTrue(videoJoin.getBoolean("enable_media_to_cosmos"))
     assertEquals("thread-99", videoJoin.getString("thread_id"))
+  }
+
+  @Test
+  fun gadgetCallStartMessageIsStrictFourFieldObjectPerUpstream879And882() {
+    val start = LiveVoiceCall.buildGadgetCallStartMessage("call-abc")
+    assertEquals(
+      setOf("type", "call_id", "call_media_type", "proactive_greeting_enabled"),
+      start.keys().asSequence().toSet(),
+    )
+    assertEquals("hatch.voice.call.start", start.getString("type"))
+    assertEquals("call-abc", start.getString("call_id"))
+    assertEquals("audio", start.getString("call_media_type"))
+    assertFalse(start.getBoolean("proactive_greeting_enabled"))
+    assertFalse(start.has("device_id"))
+    assertFalse(start.has("thread_id"))
+    assertFalse(start.has("screen"))
+    assertFalse(start.has("device"))
+  }
+
+  @Test
+  fun callErrorFormatterHandlesStructuredAndMalformedPayloads() {
+    val gateBody = """{"ok":false,"error":{"code":"not_found","message":"Not found","reason":"voice_gate_denied"}}"""
+    assertTrue(CallErrorFormatter.isVoiceGateDenied(404, gateBody))
+    assertFalse(CallErrorFormatter.isVoiceGateDenied(404, """{"ok":false,"error":{"code":"not_found"}}"""))
+    assertFalse(CallErrorFormatter.isVoiceGateDenied(500, gateBody))
+    val gateMsg = CallErrorFormatter.formatHttpError("/api/gadget/voice/calls", 404, gateBody)
+    assertTrue(gateMsg.contains("voice_gate_denied"))
+    assertTrue(gateMsg.contains("official Muse app"))
+
+    val backendBody = """{"ok":false,"error":{"type":"backend_unavailable","message":"secret detail"}}"""
+    val backendMsg = CallErrorFormatter.formatHttpError("/api/gadget/voice/calls", 503, backendBody)
+    assertTrue(backendMsg.contains("backend_unavailable"))
+    assertFalse(backendMsg.contains("secret detail"))
+
+    val admBody = """{"ok":false,"error":{"code":"realtime_admission_required"}}"""
+    assertTrue(CallErrorFormatter.formatHttpError("/api/gadget/voice/calls", 400, admBody).contains("realtime_admission_required"))
+    assertTrue(CallErrorFormatter.formatHttpError("/api/gadget/voice/calls", 401, "").contains("401"))
+    assertTrue(CallErrorFormatter.formatHttpError("/api/gadget/voice/calls", 403, "{bad json").contains("403"))
+    assertTrue(CallErrorFormatter.formatHttpError("/voice/realtime", 500, "not-json").contains("not-json"))
+
+    assertTrue(CallErrorFormatter.formatStreamError("session_dead", "", "").contains("session_dead"))
+    assertTrue(CallErrorFormatter.formatStreamError("", "backend_unavailable", "").contains("backend_unavailable"))
+    assertTrue(CallErrorFormatter.formatStreamError("", "", "voice_gate_denied").contains("voice_gate_denied"))
+    assertTrue(CallErrorFormatter.formatStreamError("", "", "").contains("unknown"))
+  }
+
+  @Test
+  fun voiceReplyGateFencesStaleProvidersHoldsPendingTurnsAndTracksWords() {
+    val gate = VoiceReplyGate()
+    fun cav(id: String) = JSONObject().put("type", "continuous_audio_video.delta").put("response_id", id)
+
+    // Before interruption, audio and words play.
+    assertEquals(VoiceReplyGate.Verdict.PLAY, gate.audio(cav("p-old")))
+    assertEquals(VoiceReplyGate.Verdict.PLAY, gate.words())
+
+    // speech_started interrupts old provider and holds waiting audio for caller item u1.
+    gate.event(JSONObject().put("type", "input_audio_buffer.speech_started").put("item_id", "u1"))
+    val flags = gate.takeFlush()
+    assertTrue(flags.flushPlaying)
+    assertTrue(flags.flushWaiting)
+    assertTrue(gate.holding)
+    assertEquals(VoiceReplyGate.Verdict.DROP, gate.audio(cav("p-old")))
+    assertEquals(VoiceReplyGate.Verdict.HOLD, gate.audio(cav("p-new")))
+    assertEquals(VoiceReplyGate.Verdict.DROP, gate.words())
+
+    // response.created lifts word fence and links words to subsequent provider p-new (still WAITING).
+    gate.event(JSONObject().put("type", "response.created").put("response", JSONObject().put("id", "r-new")))
+    assertEquals("r-new", gate.openResponse)
+    assertEquals(VoiceReplyGate.Verdict.HOLD, gate.words())
+
+    // Matching turn_started confirms u1, promoting p-new and its words to PLAY.
+    gate.event(
+      JSONObject()
+        .put("type", "hatch.voice.turn_started")
+        .put("item_id", "u1")
+        .put("submission_message_id", "sub-1"),
+    )
+    assertFalse(gate.holding)
+    assertEquals(VoiceReplyGate.Verdict.PLAY, gate.audio(cav("p-new")))
+    assertEquals(VoiceReplyGate.Verdict.PLAY, gate.words())
+
+    // A foreign turn_started on a new speech item blocks waiting audio.
+    gate.event(JSONObject().put("type", "input_audio_buffer.speech_started").put("item_id", "u2"))
+    assertEquals(VoiceReplyGate.Verdict.HOLD, gate.audio(cav("p-u2")))
+    gate.event(
+      JSONObject()
+        .put("type", "hatch.voice.turn_started")
+        .put("item_id", "foreign")
+        .put("submission_message_id", "sub-2"),
+    )
+    assertEquals(VoiceReplyGate.Verdict.DROP, gate.audio(cav("p-u2")))
+    assertTrue(gate.takeFlush().flushWaiting)
+
+    // input_suppressed drops the current caller item.
+    gate.event(JSONObject().put("type", "input_audio_buffer.speech_started").put("item_id", "u3"))
+    assertTrue(gate.holding)
+    gate.event(JSONObject().put("type", "hatch.voice.input_suppressed").put("item_id", "u3"))
+    assertNull(gate.item)
+    assertEquals(VoiceReplyGate.Verdict.DROP, gate.audio(cav("p-u3")))
+
+    // MAX_IDS cap is enforced.
+    val capped = VoiceReplyGate()
+    for (i in 0 until VoiceReplyGate.MAX_IDS) {
+      assertEquals(VoiceReplyGate.Verdict.PLAY, capped.audio(cav("cap-$i")))
+    }
+    assertThrows(IllegalStateException::class.java) {
+      capped.audio(cav("cap-overflow"))
+    }
+  }
+
+  @Test
+  fun rtpParseValidatesCsrcExtensionAndPaddingPerUpstream927() {
+    fun pkt(flags: Int, tail: ByteArray = ByteArray(0)): ByteArray =
+      ByteBuffer.allocate(12 + tail.size).order(ByteOrder.BIG_ENDIAN).apply {
+        put((0x80 or flags).toByte())
+        put(111.toByte())
+        putShort(1)
+        putInt(2)
+        putInt(200)
+        put(tail)
+      }.array()
+
+    val malformed = listOf(
+      pkt(0x01), // missing CSRC
+      pkt(0x10), // missing extension header
+      pkt(0x10, byteArrayOf(0x12, 0x34, 0x00)), // truncated extension header
+      pkt(0x10, byteArrayOf(0x12, 0x34, 0x00, 0x01)), // missing extension data
+      pkt(0x20, byteArrayOf('x'.code.toByte(), 0x00)), // zero padding count
+      pkt(0x20), // no room for padding count
+      pkt(0x20, byteArrayOf('x'.code.toByte(), 0x03)), // padding extends into header
+    )
+    for (bad in malformed) {
+      assertThrows(IllegalArgumentException::class.java) { RtpH264.parseRtp(bad) }
+    }
+
+    val csrc = byteArrayOf(0, 0, 0, 42)
+    val ext = byteArrayOf(0x12, 0x34, 0x00, 0x01, 'A'.code.toByte(), 'B'.code.toByte(), 'C'.code.toByte(), 'D'.code.toByte())
+    val valid = RtpH264.parseRtp(pkt(0x31, csrc + ext + "voice".toByteArray() + byteArrayOf(0, 2)))
+    assertEquals(111, valid.payloadType)
+    assertArrayEquals("voice".toByteArray(), valid.payload)
+    assertEquals(0, RtpH264.parseRtp(pkt(0x20, byteArrayOf(1))).payload.size)
+    assertArrayEquals("x".toByteArray(), RtpH264.parseRtp(pkt(0x10, byteArrayOf(0x12, 0x34, 0, 0, 'x'.code.toByte()))).payload)
+  }
+
+  @Test
+  fun malformedStapADiscardsEntireAccessUnitAndResyncsPerUpstream926() {
+    val idr = byteArrayOf(0x65, 0x11, 0x22)
+    val nonIdr = byteArrayOf(0x41, 0x33)
+    val malformedStapA = listOf(
+      byteArrayOf(24), // no aggregated NAL
+      byteArrayOf(24, 0, 0), // zero-length NAL
+      byteArrayOf(24, 0, 4, 'x'.code.toByte()), // truncated NAL
+      byteArrayOf(24, 0), // truncated length
+      byteArrayOf(24, 0, 2, 0x65, 'x'.code.toByte(), 0, 4, 'y'.code.toByte()), // valid then truncated
+    )
+    for (bad in malformedStapA) {
+      val dep = H264Depacketizer()
+      assertArrayEquals(RtpH264.START_CODE + idr, dep.push(RtpH264.parseRtp(RtpH264.buildRtp(127, 1, 1000L, 201L, idr, marker = true))))
+      assertFalse(dep.needsKeyframe)
+      assertNull(dep.push(RtpH264.parseRtp(RtpH264.buildRtp(127, 2, 2000L, 201L, nonIdr, marker = false))))
+      assertNull(dep.push(RtpH264.parseRtp(RtpH264.buildRtp(127, 3, 2000L, 201L, bad, marker = true))))
+      assertTrue(dep.needsKeyframe)
+      assertNull(dep.push(RtpH264.parseRtp(RtpH264.buildRtp(127, 4, 3000L, 201L, nonIdr, marker = true))))
+      assertArrayEquals(RtpH264.START_CODE + idr, dep.push(RtpH264.parseRtp(RtpH264.buildRtp(127, 5, 4000L, 201L, idr, marker = true))))
+      assertFalse(dep.needsKeyframe)
+    }
   }
 }
